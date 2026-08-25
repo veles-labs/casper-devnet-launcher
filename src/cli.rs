@@ -34,7 +34,7 @@ enum Command {
     Mcp(McpArgs),
     /// Manage assets bundles.
     Assets(assets::AssetsArgs),
-    /// Derive deterministic account material from a BIP32 path.
+    /// Derive deterministic account material from a BIP32 path or preseeded alias.
     Derive(derive::DeriveArgs),
     /// Inspect a managed network.
     Network(network::NetworkArgs),

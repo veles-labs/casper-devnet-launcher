@@ -15,7 +15,7 @@ casper-devnet <COMMAND>
 | `start` | Setup assets if needed and start the devnet. |
 | `mcp` | Run the MCP control plane server. |
 | `assets` | Manage downloaded and custom asset bundles. |
-| `derive` | Derive deterministic account material from a BIP32 path. |
+| `derive` | Derive deterministic account material from a BIP32 path or preseeded alias. |
 | `network` | Inspect or mutate a managed network. |
 | `networks` | List or remove managed network directories. |
 
@@ -244,29 +244,40 @@ See [MCP workflow](mcp.md) for client configuration and MCP tool usage, and
 ## `casper-devnet derive`
 
 ```text
-casper-devnet derive [OPTIONS] <--secret-key|--public-key|--account-hash> <PATH>
+casper-devnet derive [OPTIONS] <--account <ALIAS>|--path <PATH>> <--secret-key|--public-key|--account-hash> <NETWORK_NAME>
 ```
 
 Examples:
 
 ```bash
-casper-devnet derive "m/44'/506'/0'/0/0" --secret-key
-casper-devnet derive "m/44'/506'/0'/0/100" --public-key
-casper-devnet derive "m/44'/506'/0'/0/100" --account-hash -o -
+casper-devnet derive casper-dev --account validator-1 --secret-key
+casper-devnet derive casper-dev --account user-1 --secret-key --secret-key-format raw
+casper-devnet derive casper-dev --account user-1 --public-key
+casper-devnet derive casper-dev --path "m/44'/506'/0'/0/100" --account-hash -o -
 ```
 
 Options:
 
 | Flag | Meaning |
 | --- | --- |
-| `<PATH>` | BIP32 derivation path, for example `m/44'/506'/0'/0/0`. |
-| `--secret-key` | Print or write the derived secret key PEM. |
+| `<NETWORK_NAME>` | Managed network used for account derivation. Required. |
+| `--account <alias>` | Preseeded `user-N` or `validator-N` alias from the network's `derived-accounts.csv`. |
+| `--path <path>` | BIP32 derivation path, for example `m/44'/506'/0'/0/0`. |
+| `--secret-key` | Print or write the derived secret key. |
+| `--secret-key-format <raw\|pem>` | Secret key format. Default: `pem`; valid only with `--secret-key`. `raw` is the 32-byte secret scalar as lowercase hex. |
 | `--public-key` | Print or write the derived public key hex. |
 | `--account-hash` | Print or write the derived account hash. |
 | `--seed <string>` | Deterministic seed for derivation. Default: `default`. |
+| `--net-path <path>` | Override the base path for network runtime assets used for alias lookup. |
 | `-o, --output <path>` | Output directory, or `-` to force stdout. |
 
+Exactly one of `--account` or `--path` must be used, and the network name is
+always required.
 Exactly one of `--secret-key`, `--public-key`, or `--account-hash` must be used.
+Accounts are read from the selected network's `derived-accounts.csv`; the
+derived account hash must match the CSV entry. `--path` bypasses account lookup.
+When `-o/--output` names a directory, raw and PEM secret keys are written as
+`secret_key_hex` and `secret_key.pem`, respectively.
 
 ## Asset Bundle Layout
 

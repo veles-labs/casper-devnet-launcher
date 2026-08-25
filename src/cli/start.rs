@@ -496,6 +496,7 @@ async fn print_derived_accounts_summary(layout: &AssetsLayout) {
 
 struct DerivedAccountRow {
     name: String,
+    alias: String,
     key_type: String,
     derivation: String,
     path: String,
@@ -510,40 +511,23 @@ struct DerivedAccountsParsed {
 }
 
 fn parse_derived_accounts_csv(summary: &str) -> Option<DerivedAccountsParsed> {
-    let mut lines = summary.lines();
-    let header = lines.next()?.trim();
-    if header != "kind,name,key_type,derivation,path,account_hash,balance" {
-        return None;
-    }
-
     let mut parsed = DerivedAccountsParsed {
         validators: Vec::new(),
         users: Vec::new(),
         other: Vec::new(),
     };
 
-    for line in lines {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let mut parts = line.splitn(7, ',');
-        let kind = parts.next()?.to_string();
-        let name = parts.next()?.to_string();
-        let key_type = parts.next()?.to_string();
-        let derivation = parts.next()?.to_string();
-        let path = parts.next()?.to_string();
-        let account_hash = parts.next()?.to_string();
-        let balance = parts.next()?.to_string();
+    for account in assets::parse_derived_accounts_summary(summary).ok()? {
         let row = DerivedAccountRow {
-            name,
-            key_type,
-            derivation,
-            path,
-            account_hash,
-            balance,
+            name: account.name,
+            alias: account.alias,
+            key_type: account.key_type,
+            derivation: account.derivation,
+            path: account.path,
+            account_hash: account.account_hash,
+            balance: account.balance,
         };
-        match kind.as_str() {
+        match account.kind.as_str() {
             "validator" => parsed.validators.push(row),
             "user" => parsed.users.push(row),
             _ => parsed.other.push(row),
@@ -556,6 +540,7 @@ fn parse_derived_accounts_csv(summary: &str) -> Option<DerivedAccountsParsed> {
 fn print_account_group(rows: &[DerivedAccountRow]) {
     for row in rows {
         println!("    {}:", row.name);
+        println!("      alias: {}", row.alias);
         println!("      key_type: {}", row.key_type);
         println!("      derivation: {}", row.derivation);
         println!("      path: {}", row.path);

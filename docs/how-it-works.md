@@ -138,8 +138,8 @@ The setup pipeline then:
 2. Installs binaries into every node's `bin/<version>/` directory. Versioned
    assets use hardlinks. Custom assets use symlinks.
 3. Derives validator and user account material from the configured seed.
-4. Writes `derived-accounts.csv` with public metadata, derivation paths, account
-   hashes, and balances.
+4. Writes `derived-accounts.csv` with preseeded aliases, public metadata,
+   derivation paths, account hashes, and balances.
 5. Copies the asset `chainspec.toml` to `chainspec/chainspec.toml`.
 6. Applies user `--chainspec-override` values.
 7. Applies launcher-owned chainspec fields: `protocol.activation_point`,
@@ -233,10 +233,16 @@ The key model is devnet-only and deterministic:
 - The root key is derived from the seed string with a Casper devnet domain.
 - Validator paths use `m/44'/506'/0'/0/<node_id - 1>`.
 - User paths start at `m/44'/506'/0'/0/100`.
-- `derived-accounts.csv` records public keys, account hashes, paths, and
-  balances, but not secret key PEMs.
+- `derived-accounts.csv` records `validator-N` and `user-N` aliases, account
+  hashes, paths, and balances, but no secret key material. Older CSVs without
+  the explicit alias column remain readable; aliases are inferred from their
+  account kind and name.
+- `casper-devnet derive <network> --account <alias> ...` resolves the alias
+  through the selected managed network's CSV and verifies the derived account
+  hash against it. `--path <path>` selects a literal BIP32 path instead.
 - `casper-devnet derive ... --secret-key` is the explicit way to export a
-  secret PEM.
+  secret key. PEM is the default; `--secret-key-format raw` exports the 32-byte
+  secret scalar as lowercase hexadecimal.
 
 During normal `start` and MCP-managed runs:
 

@@ -159,12 +159,14 @@ casper-devnet network casper-dev port --sse
 `network ... port --rpc` prints the stable proxy endpoint; the other endpoint
 selectors choose a running node.
 
-Derive deterministic account material from a seed and BIP32 path:
+Derive deterministic account material from a seed and BIP32 path, or use a
+preseeded account alias from `derived-accounts.csv`:
 
 ```bash
-casper-devnet derive "m/44'/506'/0'/0/0" --secret-key
-casper-devnet derive "m/44'/506'/0'/0/100" --public-key
-casper-devnet derive "m/44'/506'/0'/0/100" --account-hash -o -
+casper-devnet derive casper-dev --account validator-1 --secret-key
+casper-devnet derive casper-dev --account user-1 --secret-key --secret-key-format raw
+casper-devnet derive casper-dev --account user-1 --public-key
+casper-devnet derive casper-dev --path "m/44'/506'/0'/0/100" --account-hash -o -
 ```
 
 For the full command surface, see the [CLI reference](docs/cli-reference.md).

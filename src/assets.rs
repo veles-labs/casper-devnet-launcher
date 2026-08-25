@@ -51,6 +51,10 @@ const DEVNET_SEED_DOMAIN: &[u8] = b"casper-unsafe-devnet-v1";
 const DERIVATION_PATH_PREFIX: &str = "m/44'/506'/0'/0";
 const USER_DERIVATION_START: u32 = 100;
 const DERIVED_ACCOUNTS_FILE: &str = "derived-accounts.csv";
+const DERIVED_ACCOUNTS_HEADER: &str =
+    "kind,name,alias,key_type,derivation,path,account_hash,balance";
+const LEGACY_DERIVED_ACCOUNTS_HEADER: &str =
+    "kind,name,key_type,derivation,path,account_hash,balance";
 const SECRET_KEY_PEM: &str = "secret_key.pem";
 const MOTE_PER_CSPR: u128 = 1_000_000_000;
 const PROGRESS_TICK_MS: u64 = 120;
@@ -85,6 +89,7 @@ struct DerivedAccountMaterial {
     public_key_hex: String,
     account_hash: String,
     secret_key_pem: Option<String>,
+    secret_key_raw_hex: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -92,12 +97,14 @@ pub(crate) struct DerivedPathMaterial {
     pub public_key_hex: String,
     pub account_hash: String,
     pub secret_key_pem: String,
+    pub secret_key_raw_hex: String,
 }
 
 #[derive(Debug, Clone)]
 struct DerivedAccountInfo {
     kind: &'static str,
     name: String,
+    alias: String,
     id: u32,
     path: DerivationPath,
     public_key_hex: String,
@@ -114,6 +121,20 @@ struct DerivedAccounts {
 impl DerivedAccountInfo {
     fn line(&self) -> String {
         format!(
+            "{},{},{},{},{},{},{},{}",
+            self.kind,
+            self.name,
+            self.alias,
+            "secp256k1",
+            "bip32",
+            self.path,
+            self.account_hash,
+            format_cspr(self.balance_motes)
+        )
+    }
+
+    fn legacy_line(&self) -> String {
+        format!(
             "{},{},{},{},{},{},{}",
             self.kind,
             self.name,
@@ -124,6 +145,18 @@ impl DerivedAccountInfo {
             format_cspr(self.balance_motes)
         )
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DerivedAccountSummaryRow {
+    pub kind: String,
+    pub name: String,
+    pub alias: String,
+    pub key_type: String,
+    pub derivation: String,
+    pub path: String,
+    pub account_hash: String,
+    pub balance: String,
 }
 
 /// Layout of generated assets for a given network.
@@ -1563,37 +1596,45 @@ async fn append_added_nodes_to_derived_accounts(
     let mut lines = Vec::new();
     for node_id in node_ids {
         let account = derive_node_account(Arc::clone(&seed), *node_id, false).await?;
-        lines.push(
-            DerivedAccountInfo {
-                kind: "node",
-                name: format!("node-{}", node_id),
-                id: *node_id,
-                path: account.path,
-                public_key_hex: account.public_key_hex,
-                account_hash: account.account_hash,
-                balance_motes: 0,
-            }
-            .line(),
-        );
+        lines.push(DerivedAccountInfo {
+            kind: "node",
+            name: format!("node-{}", node_id),
+            alias: format!("validator-{}", node_id),
+            id: *node_id,
+            path: account.path,
+            public_key_hex: account.public_key_hex,
+            account_hash: account.account_hash,
+            balance_motes: 0,
+        });
     }
 
     let path = derived_accounts_path(layout);
-    let mut contents = match tokio_fs::read_to_string(&path).await {
+    let (mut contents, legacy) = match tokio_fs::read_to_string(&path).await {
         Ok(contents) => {
             let trimmed = contents.trim_end();
             if trimmed.is_empty() {
-                "kind,name,key_type,derivation,path,account_hash,balance".to_string()
+                (DERIVED_ACCOUNTS_HEADER.to_string(), false)
             } else {
-                trimmed.to_string()
+                let header = trimmed.lines().next().unwrap_or_default();
+                match header {
+                    DERIVED_ACCOUNTS_HEADER => (trimmed.to_string(), false),
+                    LEGACY_DERIVED_ACCOUNTS_HEADER => (trimmed.to_string(), true),
+                    _ => return Err(anyhow!("unexpected derived-accounts.csv header")),
+                }
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            "kind,name,key_type,derivation,path,account_hash,balance".to_string()
+            (DERIVED_ACCOUNTS_HEADER.to_string(), false)
         }
         Err(err) => return Err(err.into()),
     };
-    for line in lines {
+    for account in lines {
         contents.push('\n');
+        let line = if legacy {
+            account.legacy_line()
+        } else {
+            account.line()
+        };
         contents.push_str(&line);
     }
     contents.push('\n');
@@ -2225,12 +2266,20 @@ fn derive_account_material(
     } else {
         None
     };
+    let secret_key_raw_hex = write_secret.then(|| {
+        child
+            .to_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    });
 
     Ok(DerivedAccountMaterial {
         path: path.clone(),
         public_key_hex,
         account_hash,
         secret_key_pem,
+        secret_key_raw_hex,
     })
 }
 
@@ -2276,6 +2325,7 @@ async fn setup_seeded_keys(
         let info = DerivedAccountInfo {
             kind: "validator",
             name: format!("node-{}", node_id),
+            alias: format!("validator-{}", node_id),
             id: node_id,
             path: account.path.clone(),
             public_key_hex: account.public_key_hex.clone(),
@@ -2301,6 +2351,7 @@ async fn setup_seeded_keys(
         let info = DerivedAccountInfo {
             kind: "user",
             name: format!("user-{}", user_id),
+            alias: format!("user-{}", user_id),
             id: user_id,
             path: account.path.clone(),
             public_key_hex: account.public_key_hex.clone(),
@@ -2660,7 +2711,7 @@ async fn write_derived_accounts_summary(
     accounts: &[DerivedAccountInfo],
 ) -> Result<()> {
     let mut lines = Vec::new();
-    lines.push("kind,name,key_type,derivation,path,account_hash,balance".to_string());
+    lines.push(DERIVED_ACCOUNTS_HEADER.to_string());
     for account in accounts {
         lines.push(account.line());
     }
@@ -2672,6 +2723,67 @@ pub async fn derived_accounts_summary(layout: &AssetsLayout) -> Option<String> {
     tokio_fs::read_to_string(derived_accounts_path(layout))
         .await
         .ok()
+}
+
+pub(crate) fn parse_derived_accounts_summary(
+    summary: &str,
+) -> Result<Vec<DerivedAccountSummaryRow>> {
+    let mut lines = summary.lines();
+    let header = lines
+        .next()
+        .ok_or_else(|| anyhow!("derived accounts csv is empty"))?
+        .trim();
+    let has_alias = match header {
+        DERIVED_ACCOUNTS_HEADER => true,
+        LEGACY_DERIVED_ACCOUNTS_HEADER => false,
+        _ => return Err(anyhow!("unexpected derived-accounts.csv header")),
+    };
+
+    let mut rows = Vec::new();
+    for line in lines {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        let parts = line
+            .splitn(if has_alias { 8 } else { 7 }, ',')
+            .collect::<Vec<_>>();
+        if parts.len() != if has_alias { 8 } else { 7 } {
+            return Err(anyhow!("invalid derived account row: {}", line));
+        }
+
+        let kind = parts[0];
+        let name = parts[1];
+        let alias = if has_alias {
+            parts[2].to_string()
+        } else {
+            derived_account_alias(kind, name)
+        };
+        let field_offset = usize::from(has_alias);
+        rows.push(DerivedAccountSummaryRow {
+            kind: kind.to_string(),
+            name: name.to_string(),
+            alias,
+            key_type: parts[2 + field_offset].to_string(),
+            derivation: parts[3 + field_offset].to_string(),
+            path: parts[4 + field_offset].to_string(),
+            account_hash: parts[5 + field_offset].to_string(),
+            balance: parts[6 + field_offset].to_string(),
+        });
+    }
+
+    Ok(rows)
+}
+
+fn derived_account_alias(kind: &str, name: &str) -> String {
+    match kind {
+        "validator" | "node" => name
+            .strip_prefix("node-")
+            .map(|id| format!("validator-{id}"))
+            .unwrap_or_else(|| name.to_string()),
+        _ => name.to_string(),
+    }
 }
 
 pub(crate) async fn derive_account_from_seed_path(
@@ -2687,11 +2799,15 @@ pub(crate) async fn derive_account_from_seed_path(
         let secret_key_pem = material
             .secret_key_pem
             .ok_or_else(|| anyhow!("missing secret key material for {}", path_for_parse))?;
+        let secret_key_raw_hex = material
+            .secret_key_raw_hex
+            .ok_or_else(|| anyhow!("missing raw secret key material for {}", path_for_parse))?;
 
         Ok(DerivedPathMaterial {
             public_key_hex: material.public_key_hex,
             account_hash: material.account_hash,
             secret_key_pem,
+            secret_key_raw_hex,
         })
     })
     .await
@@ -3787,6 +3903,50 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, MutexGuard};
     use tempfile::TempDir;
+
+    #[test]
+    fn derived_accounts_parser_supports_alias_and_legacy_headers() {
+        let current = "kind,name,alias,key_type,derivation,path,account_hash,balance\nvalidator,node-1,validator-1,secp256k1,bip32,m/44'/506'/0'/0/0,account-hash-a,100";
+        let current_rows = parse_derived_accounts_summary(current).unwrap();
+        assert_eq!(current_rows[0].alias, "validator-1");
+
+        let legacy = "kind,name,key_type,derivation,path,account_hash,balance\nvalidator,node-2,secp256k1,bip32,m/44'/506'/0'/0/1,account-hash-b,100\nuser,user-1,secp256k1,bip32,m/44'/506'/0'/0/100,account-hash-c,200";
+        let legacy_rows = parse_derived_accounts_summary(legacy).unwrap();
+        assert_eq!(legacy_rows[0].alias, "validator-2");
+        assert_eq!(legacy_rows[1].alias, "user-1");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn derived_path_material_includes_raw_secret_key_hex() {
+        let material =
+            derive_account_from_seed_path(Arc::<str>::from("default"), "m/44'/506'/0'/0/0")
+                .await
+                .unwrap();
+
+        assert_eq!(material.secret_key_raw_hex.len(), 64);
+        assert!(
+            material
+                .secret_key_raw_hex
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn seeded_accounts_summary_stores_preseeded_aliases() {
+        let temp_dir = TempDir::new().unwrap();
+        let layout = AssetsLayout::new(temp_dir.path().to_path_buf(), "test-net".to_string());
+        tokio_fs::create_dir_all(layout.net_dir()).await.unwrap();
+
+        setup_seeded_keys(&layout, 1, 1, Arc::<str>::from("default"))
+            .await
+            .unwrap();
+
+        let summary = derived_accounts_summary(&layout).await.unwrap();
+        assert!(summary.starts_with(DERIVED_ACCOUNTS_HEADER));
+        assert!(summary.contains("validator,node-1,validator-1,secp256k1,bip32,"));
+        assert!(summary.contains("user,user-1,user-1,secp256k1,bip32,"));
+    }
 
     struct TestDataEnv {
         _lock: MutexGuard<'static, ()>,

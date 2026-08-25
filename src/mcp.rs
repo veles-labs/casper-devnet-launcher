@@ -2419,6 +2419,7 @@ struct ListDerivedAccountsRequest {
 struct DerivedAccountRow {
     kind: String,
     name: String,
+    alias: String,
     key_type: String,
     derivation: String,
     path: String,
@@ -3287,27 +3288,9 @@ async fn parse_derived_accounts_csv(
     csv: &str,
     seed: Option<Arc<str>>,
 ) -> Result<Vec<DerivedAccountRow>> {
-    let mut lines = csv.lines();
-    let header = lines
-        .next()
-        .ok_or_else(|| anyhow!("derived accounts csv is empty"))?;
-    if header.trim() != "kind,name,key_type,derivation,path,account_hash,balance" {
-        return Err(anyhow!("unexpected derived-accounts.csv header"));
-    }
-
     let mut rows = Vec::new();
-    for line in lines {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-
-        let parts = line.splitn(7, ',').collect::<Vec<_>>();
-        if parts.len() != 7 {
-            return Err(anyhow!("invalid derived account row: {}", line));
-        }
-
-        let path = parts[4].to_string();
+    for account in assets::parse_derived_accounts_summary(csv)? {
+        let path = account.path;
         let public_key = if let Some(seed) = &seed {
             match assets::derive_account_from_seed_path(Arc::clone(seed), &path).await {
                 Ok(material) => Some(material.public_key_hex),
@@ -3318,13 +3301,14 @@ async fn parse_derived_accounts_csv(
         };
 
         rows.push(DerivedAccountRow {
-            kind: parts[0].to_string(),
-            name: parts[1].to_string(),
-            key_type: parts[2].to_string(),
-            derivation: parts[3].to_string(),
+            kind: account.kind,
+            name: account.name,
+            alias: account.alias,
+            key_type: account.key_type,
+            derivation: account.derivation,
             path,
-            account_hash: parts[5].to_string(),
-            balance: parts[6].to_string(),
+            account_hash: account.account_hash,
+            balance: account.balance,
             public_key,
         });
     }
@@ -3341,21 +3325,13 @@ async fn verify_path_hash_consistency(
         return Ok(());
     };
 
-    for line in csv.lines().skip(1) {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let parts = line.splitn(7, ',').collect::<Vec<_>>();
-        if parts.len() != 7 {
-            continue;
-        }
-        if parts[4] == path {
-            if parts[5] != expected_account_hash {
+    for account in assets::parse_derived_accounts_summary(&csv)? {
+        if account.path == path {
+            if account.account_hash != expected_account_hash {
                 return Err(anyhow!(
                     "derived account hash mismatch for path {}: csv={} derived={}",
                     path,
-                    parts[5],
+                    account.account_hash,
                     expected_account_hash
                 ));
             }
@@ -3631,6 +3607,7 @@ mod tests {
         let csv = "kind,name,key_type,derivation,path,account_hash,balance\nvalidator,node-1,secp256k1,bip32,m/44'/506'/0'/0/0,account-hash-a,100\nuser,user-1,secp256k1,bip32,m/44'/506'/0'/0/100,account-hash-b,200";
         let rows = parse_derived_accounts_csv(csv, None).await.unwrap();
         assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].alias, "validator-1");
         assert_eq!(rows[0].path, "m/44'/506'/0'/0/0");
         assert_eq!(rows[1].account_hash, "account-hash-b");
     }

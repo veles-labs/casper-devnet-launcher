@@ -12,18 +12,83 @@ fn network_port_requires_exactly_one_selector() {
 
 #[test]
 fn derive_requires_exactly_one_selector() {
-    assert!(Cli::try_parse_from(["nctl", "derive", "m/44'/506'/0'/0/0"]).is_err());
     assert!(
         Cli::try_parse_from([
             "nctl",
             "derive",
+            "casper-dev",
+            "--path",
+            "m/44'/506'/0'/0/0"
+        ])
+        .is_err()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "nctl",
+            "derive",
+            "casper-dev",
+            "--path",
             "m/44'/506'/0'/0/0",
             "--secret-key",
             "--public-key",
         ])
         .is_err()
     );
-    assert!(Cli::try_parse_from(["nctl", "derive", "m/44'/506'/0'/0/0", "--account-hash"]).is_ok());
+    assert!(Cli::try_parse_from(["nctl", "derive", "casper-dev", "--account-hash"]).is_err());
+    assert!(
+        Cli::try_parse_from([
+            "nctl",
+            "derive",
+            "casper-dev",
+            "--account",
+            "user-1",
+            "--path",
+            "m/44'/506'/0'/0/100",
+            "--account-hash",
+        ])
+        .is_err()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "nctl",
+            "derive",
+            "casper-dev",
+            "--path",
+            "m/44'/506'/0'/0/0",
+            "--account-hash",
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
+fn derive_secret_key_format_requires_secret_key_output() {
+    assert!(
+        Cli::try_parse_from([
+            "nctl",
+            "derive",
+            "casper-dev",
+            "--account",
+            "user-1",
+            "--secret-key",
+            "--secret-key-format",
+            "raw",
+        ])
+        .is_ok()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "nctl",
+            "derive",
+            "casper-dev",
+            "--account",
+            "user-1",
+            "--public-key",
+            "--secret-key-format",
+            "raw",
+        ])
+        .is_err()
+    );
 }
 
 #[test]
