@@ -177,7 +177,8 @@ preseeded account alias from `derived-accounts.csv`:
 
 ```bash
 casper-devnet derive casper-dev --account validator-1 --secret-key
-casper-devnet derive casper-dev --account user-1 --secret-key --secret-key-format raw
+casper-devnet derive casper-dev --account user-1 --secret-key --secret-key-format eth
+casper-devnet derive casper-dev --account user-1 --eth-address
 casper-devnet derive casper-dev --account user-1 --public-key
 casper-devnet derive casper-dev --path "m/44'/506'/0'/0/100" --account-hash -o -
 ```

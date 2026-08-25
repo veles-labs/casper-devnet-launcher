@@ -253,7 +253,7 @@ See [MCP workflow](mcp.md) for client configuration and MCP tool usage, and
 ## `casper-devnet derive`
 
 ```text
-casper-devnet derive [OPTIONS] <--account <ALIAS>|--path <PATH>> <--secret-key|--public-key|--account-hash> <NETWORK_NAME>
+casper-devnet derive [OPTIONS] <--account <ALIAS>|--path <PATH>> <--secret-key|--public-key|--account-hash|--eth-address> <NETWORK_NAME>
 ```
 
 Examples:
@@ -261,6 +261,8 @@ Examples:
 ```bash
 casper-devnet derive casper-dev --account validator-1 --secret-key
 casper-devnet derive casper-dev --account user-1 --secret-key --secret-key-format raw
+casper-devnet derive casper-dev --account user-1 --secret-key --secret-key-format eth
+casper-devnet derive casper-dev --account user-1 --eth-address
 casper-devnet derive casper-dev --account user-1 --public-key
 casper-devnet derive casper-dev --path "m/44'/506'/0'/0/100" --account-hash -o -
 ```
@@ -273,20 +275,23 @@ Options:
 | `--account <alias>` | Preseeded `user-N` or `validator-N` alias from the network's `derived-accounts.csv`. |
 | `--path <path>` | BIP32 derivation path, for example `m/44'/506'/0'/0/0`. |
 | `--secret-key` | Print or write the derived secret key. |
-| `--secret-key-format <raw\|pem>` | Secret key format. Default: `pem`; valid only with `--secret-key`. `raw` is the 32-byte secret scalar as lowercase hex. |
+| `--secret-key-format <raw\|eth\|pem>` | Secret key format. Default: `pem`; valid only with `--secret-key`. `raw` is the 32-byte secret scalar as lowercase hex; `eth` is the same scalar prefixed with `0x`. |
 | `--public-key` | Print or write the derived public key hex. |
 | `--account-hash` | Print or write the derived account hash. |
+| `--eth-address` | Print or write the 20-byte Ethereum address as `0x`-prefixed lowercase hex. |
 | `--seed <string>` | Deterministic seed for derivation. Default: `default`. |
 | `--net-path <path>` | Override the base path for network runtime assets used for alias lookup. |
 | `-o, --output <path>` | Output directory, or `-` to force stdout. |
 
 Exactly one of `--account` or `--path` must be used, and the network name is
 always required.
-Exactly one of `--secret-key`, `--public-key`, or `--account-hash` must be used.
+Exactly one of `--secret-key`, `--public-key`, `--account-hash`, or
+`--eth-address` must be used.
 Accounts are read from the selected network's `derived-accounts.csv`; the
 derived account hash must match the CSV entry. `--path` bypasses account lookup.
-When `-o/--output` names a directory, raw and PEM secret keys are written as
-`secret_key_hex` and `secret_key.pem`, respectively.
+When `-o/--output` names a directory, raw, Ethereum, and PEM secret keys are
+written as `secret_key_hex`, `secret_key_eth`, and `secret_key.pem`,
+respectively. Ethereum addresses are written as `eth_address`.
 
 ## Asset Bundle Layout
 

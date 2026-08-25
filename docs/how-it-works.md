@@ -247,7 +247,9 @@ The key model is devnet-only and deterministic:
   hash against it. `--path <path>` selects a literal BIP32 path instead.
 - `casper-devnet derive ... --secret-key` is the explicit way to export a
   secret key. PEM is the default; `--secret-key-format raw` exports the 32-byte
-  secret scalar as lowercase hexadecimal.
+  secret scalar as lowercase hexadecimal, while `--secret-key-format eth`
+  prefixes that scalar with `0x` for Ethereum tooling. `--eth-address` exports
+  the corresponding `0x`-prefixed 20-byte Ethereum address.
 
 During normal `start` and MCP-managed runs:
 

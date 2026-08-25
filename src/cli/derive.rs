@@ -8,8 +8,10 @@ use tokio::fs as tokio_fs;
 
 const DERIVE_SECRET_KEY_FILE: &str = "secret_key.pem";
 const DERIVE_RAW_SECRET_KEY_FILE: &str = "secret_key_hex";
+const DERIVE_ETH_SECRET_KEY_FILE: &str = "secret_key_eth";
 const DERIVE_PUBLIC_KEY_FILE: &str = "public_key_hex";
 const DERIVE_ACCOUNT_HASH_FILE: &str = "account_hash";
+const DERIVE_ETH_ADDRESS_FILE: &str = "eth_address";
 
 #[derive(Args, Clone)]
 #[command(
@@ -23,7 +25,7 @@ const DERIVE_ACCOUNT_HASH_FILE: &str = "account_hash";
         ArgGroup::new("material")
             .required(true)
             .multiple(false)
-            .args(["secret_key", "public_key", "account_hash"])
+            .args(["secret_key", "public_key", "account_hash", "eth_address"])
     )
 )]
 pub(crate) struct DeriveArgs {
@@ -47,7 +49,7 @@ pub(crate) struct DeriveArgs {
     #[arg(
         long,
         value_enum,
-        conflicts_with_all = ["public_key", "account_hash"]
+        conflicts_with_all = ["public_key", "account_hash", "eth_address"]
     )]
     secret_key_format: Option<SecretKeyFormat>,
 
@@ -58,6 +60,10 @@ pub(crate) struct DeriveArgs {
     /// Print or write the derived account hash.
     #[arg(long, group = "material")]
     account_hash: bool,
+
+    /// Print or write the derived Ethereum address.
+    #[arg(long, group = "material")]
+    eth_address: bool,
 
     /// Deterministic seed for derivation.
     #[arg(long, default_value = DEFAULT_SEED)]
@@ -75,6 +81,7 @@ pub(crate) struct DeriveArgs {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 enum SecretKeyFormat {
     Raw,
+    Eth,
     #[default]
     Pem,
 }
@@ -84,6 +91,7 @@ enum DeriveSelection {
     SecretKey(SecretKeyFormat),
     PublicKey,
     AccountHash,
+    EthAddress,
 }
 
 impl DeriveArgs {
@@ -92,8 +100,10 @@ impl DeriveArgs {
             DeriveSelection::SecretKey(self.secret_key_format.unwrap_or_default())
         } else if self.public_key {
             DeriveSelection::PublicKey
-        } else {
+        } else if self.account_hash {
             DeriveSelection::AccountHash
+        } else {
+            DeriveSelection::EthAddress
         }
     }
 }
@@ -212,8 +222,12 @@ fn derive_output_content(
         DeriveSelection::SecretKey(SecretKeyFormat::Raw) => {
             format!("{}\n", material.secret_key_raw_hex)
         }
+        DeriveSelection::SecretKey(SecretKeyFormat::Eth) => {
+            format!("0x{}\n", material.secret_key_raw_hex)
+        }
         DeriveSelection::PublicKey => format!("{}\n", material.public_key_hex),
         DeriveSelection::AccountHash => format!("{}\n", material.account_hash),
+        DeriveSelection::EthAddress => format!("{}\n", material.eth_address),
     }
 }
 
@@ -221,8 +235,10 @@ fn derive_output_file_name(selection: DeriveSelection) -> &'static str {
     match selection {
         DeriveSelection::SecretKey(SecretKeyFormat::Pem) => DERIVE_SECRET_KEY_FILE,
         DeriveSelection::SecretKey(SecretKeyFormat::Raw) => DERIVE_RAW_SECRET_KEY_FILE,
+        DeriveSelection::SecretKey(SecretKeyFormat::Eth) => DERIVE_ETH_SECRET_KEY_FILE,
         DeriveSelection::PublicKey => DERIVE_PUBLIC_KEY_FILE,
         DeriveSelection::AccountHash => DERIVE_ACCOUNT_HASH_FILE,
+        DeriveSelection::EthAddress => DERIVE_ETH_ADDRESS_FILE,
     }
 }
 
@@ -267,12 +283,20 @@ mod tests {
             "secret_key_hex"
         );
         assert_eq!(
+            derive_output_file_name(DeriveSelection::SecretKey(SecretKeyFormat::Eth)),
+            "secret_key_eth"
+        );
+        assert_eq!(
             derive_output_file_name(DeriveSelection::PublicKey),
             "public_key_hex"
         );
         assert_eq!(
             derive_output_file_name(DeriveSelection::AccountHash),
             "account_hash"
+        );
+        assert_eq!(
+            derive_output_file_name(DeriveSelection::EthAddress),
+            "eth_address"
         );
     }
 
@@ -281,6 +305,7 @@ mod tests {
         let material = DerivedPathMaterial {
             public_key_hex: "public".to_string(),
             account_hash: "account-hash".to_string(),
+            eth_address: "0x1234".to_string(),
             secret_key_pem: "pem".to_string(),
             secret_key_raw_hex: "0123abcd".to_string(),
         };
@@ -288,6 +313,14 @@ mod tests {
         assert_eq!(
             derive_output_content(&material, DeriveSelection::SecretKey(SecretKeyFormat::Raw)),
             "0123abcd\n"
+        );
+        assert_eq!(
+            derive_output_content(&material, DeriveSelection::SecretKey(SecretKeyFormat::Eth)),
+            "0x0123abcd\n"
+        );
+        assert_eq!(
+            derive_output_content(&material, DeriveSelection::EthAddress),
+            "0x1234\n"
         );
     }
 

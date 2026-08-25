@@ -89,6 +89,46 @@ fn derive_secret_key_format_requires_secret_key_output() {
         ])
         .is_err()
     );
+    assert!(
+        Cli::try_parse_from([
+            "nctl",
+            "derive",
+            "casper-dev",
+            "--account",
+            "user-1",
+            "--secret-key",
+            "--secret-key-format",
+            "eth",
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
+fn derive_accepts_eth_address_as_material_selector() {
+    assert!(
+        Cli::try_parse_from([
+            "nctl",
+            "derive",
+            "casper-dev",
+            "--path",
+            "m/44'/506'/0'/0/0",
+            "--eth-address",
+        ])
+        .is_ok()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "nctl",
+            "derive",
+            "casper-dev",
+            "--account",
+            "user-1",
+            "--eth-address",
+            "--account-hash",
+        ])
+        .is_err()
+    );
 }
 
 #[test]

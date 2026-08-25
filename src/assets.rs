@@ -113,6 +113,7 @@ struct DerivedAccountMaterial {
     path: DerivationPath,
     public_key_hex: String,
     account_hash: String,
+    eth_address: String,
     secret_key_pem: Option<String>,
     secret_key_raw_hex: Option<String>,
 }
@@ -121,6 +122,7 @@ struct DerivedAccountMaterial {
 pub(crate) struct DerivedPathMaterial {
     pub public_key_hex: String,
     pub account_hash: String,
+    pub eth_address: String,
     pub secret_key_pem: String,
     pub secret_key_raw_hex: String,
 }
@@ -2346,10 +2348,12 @@ fn derive_account_material(
     write_secret: bool,
 ) -> Result<DerivedAccountMaterial> {
     let child = derive_xprv_from_path(root, path)?;
-    let secret_key = SecretKey::secp256k1_from_bytes(child.to_bytes())?;
+    let secret_key_bytes = child.to_bytes();
+    let secret_key = SecretKey::secp256k1_from_bytes(secret_key_bytes)?;
     let public_key = PublicKey::from(&secret_key);
     let public_key_hex = public_key.to_hex();
     let account_hash = AccountHash::from(&public_key).to_hex_string();
+    let eth_address = ethereum_address_from_secret_key(secret_key_bytes)?;
     let secret_key_pem = if write_secret {
         Some(secret_key.to_pem()?)
     } else {
@@ -2367,9 +2371,18 @@ fn derive_account_material(
         path: path.clone(),
         public_key_hex,
         account_hash,
+        eth_address,
         secret_key_pem,
         secret_key_raw_hex,
     })
+}
+
+fn ethereum_address_from_secret_key(secret_key_bytes: impl AsRef<[u8]>) -> Result<String> {
+    let secret_key = casper_types_evm::SecretKey::secp256k1_from_bytes(secret_key_bytes.as_ref())?;
+    let public_key = casper_types_evm::PublicKey::from(&secret_key);
+    let address = casper_types_evm::evm::Address::from_public_key(&public_key)
+        .ok_or_else(|| anyhow!("derived key is not secp256k1"))?;
+    Ok(address.to_string())
 }
 
 async fn derive_node_account(
@@ -2911,6 +2924,7 @@ pub(crate) async fn derive_account_from_seed_path(
         Ok(DerivedPathMaterial {
             public_key_hex: material.public_key_hex,
             account_hash: material.account_hash,
+            eth_address: material.eth_address,
             secret_key_pem,
             secret_key_raw_hex,
         })
@@ -4021,6 +4035,17 @@ mod tests {
         assert_eq!(legacy_rows[1].alias, "user-1");
     }
 
+    #[test]
+    fn ethereum_address_matches_canonical_secp256k1_vector() {
+        let mut secret_key = [0; 32];
+        secret_key[31] = 1;
+
+        assert_eq!(
+            ethereum_address_from_secret_key(secret_key).unwrap(),
+            "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn derived_path_material_includes_raw_secret_key_hex() {
         let material =
@@ -4035,6 +4060,8 @@ mod tests {
                 .bytes()
                 .all(|byte| byte.is_ascii_hexdigit())
         );
+        assert_eq!(material.eth_address.len(), 42);
+        assert!(material.eth_address.starts_with("0x"));
     }
 
     #[tokio::test(flavor = "current_thread")]
