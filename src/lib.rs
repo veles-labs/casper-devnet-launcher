@@ -9,6 +9,7 @@ mod node_launcher;
 mod print_output;
 pub mod process;
 mod proxy;
+mod sse;
 pub mod state;
 
 pub async fn run() -> anyhow::Result<()> {

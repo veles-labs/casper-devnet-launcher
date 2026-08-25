@@ -6,6 +6,8 @@ use crate::control::{ControlRequest, ControlResponse, ControlResult, send_reques
 use crate::print_output::PrintHub;
 use crate::process::{self, StartPlan};
 use crate::proxy::{self, ProxyHandle};
+use crate::sse::event::SseEvent;
+use crate::sse::{self, config::ListenerConfig};
 use crate::state::{
     ProcessKind, ProcessStatus, STATE_FILE_NAME, State, spawn_pid_sync_tasks,
     spawn_pid_sync_tasks_for_ids,
@@ -19,6 +21,7 @@ use casper_types::{
     SecretKey, TimeDiff, Transaction, TransactionHash, TransactionRuntimeParams, TransactionV1Hash,
     URef,
 };
+use casper_types_evm::AsymmetricType as _;
 use clap::{Args, ValueEnum};
 use futures::StreamExt;
 use nix::errno::Errno;
@@ -48,8 +51,6 @@ use tokio::net::UnixListener;
 use tokio::sync::{Mutex, Notify};
 use veles_casper_rust_sdk::TransactionV1Builder;
 use veles_casper_rust_sdk::jsonrpc::CasperClient;
-use veles_casper_rust_sdk::sse::event::SseEvent;
-use veles_casper_rust_sdk::sse::{self, config::ListenerConfig};
 
 const DEFAULT_HTTP_BIND: &str = "127.0.0.1:32100";
 const DEFAULT_HTTP_PATH: &str = "/mcp";

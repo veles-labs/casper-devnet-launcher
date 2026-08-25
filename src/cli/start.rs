@@ -6,6 +6,8 @@ use crate::control::{ControlRequest, ControlResponse, ControlResult};
 use crate::print_output::PrintHub;
 use crate::process::{self, ProcessHandle, RunningProcess, StartPlan};
 use crate::proxy;
+use crate::sse::event::SseEvent;
+use crate::sse::{self, config::ListenerConfig};
 use crate::state::{
     ProcessKind, ProcessRecord, ProcessStatus, STATE_FILE_NAME, State, spawn_pid_sync_tasks,
     spawn_pid_sync_tasks_for_ids,
@@ -13,9 +15,9 @@ use crate::state::{
 use anyhow::{Result, anyhow};
 use backoff::ExponentialBackoff;
 use backoff::backoff::Backoff;
-use casper_types::U512;
-use casper_types::contract_messages::{Message, MessagePayload};
-use casper_types::execution::ExecutionResult;
+use casper_types_evm::U512;
+use casper_types_evm::contract_messages::{Message, MessagePayload};
+use casper_types_evm::execution::ExecutionResult;
 use clap::{ArgGroup, Args};
 use futures::StreamExt;
 use nix::errno::Errno;
@@ -35,8 +37,6 @@ use tokio::net::UnixListener;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::time::MissedTickBehavior;
-use veles_casper_rust_sdk::sse::event::SseEvent;
-use veles_casper_rust_sdk::sse::{self, config::ListenerConfig};
 
 const SSE_WAIT_MESSAGE: &str = "Waiting for SSE connection...";
 const BLOCK_WAIT_MESSAGE: &str = "Waiting for new blocks...";
@@ -1527,8 +1527,8 @@ mod tests {
     use crate::control::{ControlRequest, ControlResponse, ControlResult, send_request};
     use crate::process::StartPlan;
     use crate::state::{ProcessGroup, ProcessKind, ProcessRecord, ProcessStatus, State};
-    use casper_types::U512;
-    use casper_types::contract_messages::MessagePayload;
+    use casper_types_evm::U512;
+    use casper_types_evm::contract_messages::MessagePayload;
     use std::collections::HashSet;
     use std::env;
     use std::ffi::OsString;
