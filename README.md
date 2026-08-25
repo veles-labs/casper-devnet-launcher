@@ -20,6 +20,7 @@ Links: [Crates.io](https://crates.io/crates/casper-devnet),
 | [Docs map](docs/README.md) | Choosing the smallest doc to read or update. |
 | [CLI reference](docs/cli-reference.md) | Commands, flags, defaults, and examples. |
 | [How it works](docs/how-it-works.md) | Step-by-step setup, generated files, config rewrites, and key delivery. |
+| [JSON-RPC proxy](docs/json-rpc-proxy.md) | Canonical RPC endpoint, request routing, and snoop logs. |
 | [MCP workflow](docs/mcp.md) | Running the MCP server and constructing transactions. |
 | [Hooks and upgrades](docs/hooks-and-upgrades.md) | Network hooks, protocol staging, and live/offline upgrades. |
 | [Diagnostics proxy](docs/diagnostics.md) | Websocket and HTTP access to node diagnostics sockets. |
@@ -39,6 +40,13 @@ starts the `casper-dev` network with four nodes.
 
 When a network already has prepared assets, `casper-devnet start` resumes from
 the existing network directory. Use `--force-setup` to rebuild generated assets.
+
+Applications can use the stable JSON-RPC endpoint
+`http://127.0.0.1:11100/rpc`. The launcher routes each request to a randomly
+selected running sidecar. Its default human-readable log names each RPC method
+and expands errors; `--snoop-jsonrpc` also shows params and results. See
+[JSON-RPC proxy](docs/json-rpc-proxy.md) for routing, failure, and logging
+details.
 
 ## Why This Exists
 
@@ -68,7 +76,7 @@ Run a devnet and persist assets plus network state in a local volume:
 
 ```bash
 docker run --rm -it \
-  -p 11101:11101 -p 14101:14101 -p 18101:18101 -p 22101:22101 -p 28101:28101 -p 32000:32000 \
+  -p 11100:11100 -p 14101:14101 -p 18101:18101 -p 22101:22101 -p 28101:28101 -p 32000:32000 \
   -v "$(pwd)/casper-devnet-data:/opt/casper-devnet-data" \
   ghcr.io/veles-labs/casper-devnet
 ```
@@ -79,13 +87,17 @@ Use a custom data directory by overriding `XDG_DATA_HOME`:
 docker run --rm -it \
   -e XDG_DATA_HOME=/data \
   -v "$(pwd)/casper-devnet-data:/data" \
-  -p 11101:11101 -p 14101:14101 -p 18101:18101 -p 22101:22101 -p 28101:28101 -p 32000:32000 \
+  -p 11100:11100 -p 14101:14101 -p 18101:18101 -p 22101:22101 -p 28101:28101 -p 32000:32000 \
   ghcr.io/veles-labs/casper-devnet
 ```
 
-The exposed ports map to node-1 RPC (`11101`), REST (`14101`), SSE (`18101`),
-network gossip (`22101`), binary protocol (`28101`), and diagnostics websocket
-proxy (`32000`). See [Diagnostics proxy](docs/diagnostics.md) for details.
+The exposed ports map to the canonical JSON-RPC proxy (`11100`), node-1 REST
+(`14101`), SSE (`18101`), network gossip (`22101`), binary protocol (`28101`),
+and diagnostics websocket proxy (`32000`). The RPC proxy binds to
+`0.0.0.0:11100` inside the container and is available on the host at
+`http://127.0.0.1:11100/rpc`. See
+[JSON-RPC proxy](docs/json-rpc-proxy.md) and
+[Diagnostics proxy](docs/diagnostics.md) for details.
 
 ## Common Workflows
 
@@ -144,6 +156,9 @@ casper-devnet network casper-dev port --rpc
 casper-devnet network casper-dev port --sse
 ```
 
+`network ... port --rpc` prints the stable proxy endpoint; the other endpoint
+selectors choose a running node.
+
 Derive deterministic account material from a seed and BIP32 path:
 
 ```bash
@@ -163,6 +178,7 @@ Run the MCP control plane server:
 ```bash
 casper-devnet mcp
 casper-devnet mcp --transport http --http-bind 127.0.0.1:32100 --http-path /mcp
+casper-devnet mcp --snoop-jsonrpc
 ```
 
 MCP does not auto-start a network. Use `spawn_network`, `wait_network_ready`,

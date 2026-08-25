@@ -73,6 +73,12 @@ fn start_accepts_chainspec_overrides() {
 }
 
 #[test]
+fn start_and_mcp_accept_jsonrpc_snooping() {
+    assert!(Cli::try_parse_from(["nctl", "start", "--snoop-jsonrpc"]).is_ok());
+    assert!(Cli::try_parse_from(["nctl", "mcp", "--snoop-jsonrpc"]).is_ok());
+}
+
+#[test]
 fn stage_protocol_is_nested_under_network() {
     assert!(
         Cli::try_parse_from([

@@ -7,6 +7,7 @@ mutating managed devnets from MCP clients.
 casper-devnet mcp
 casper-devnet mcp --transport http --http-bind 127.0.0.1:32100 --http-path /mcp
 casper-devnet mcp --transport stdio
+casper-devnet mcp --snoop-jsonrpc
 ```
 
 Defaults:
@@ -14,11 +15,24 @@ Defaults:
 - `transport=both`
 - `http_bind=127.0.0.1:32100`
 - `http_path=/mcp`
+- verbose JSON-RPC param/result snooping disabled
 
 `casper-devnet mcp` does not auto-start a network. Managed networks are stopped
 when the MCP server exits.
 
+An MCP-managed network also serves the canonical reverse proxy at
+`http://127.0.0.1:11100/rpc`. Because this is a fixed process-wide address, only
+one managed network can run at a time; starting a second one fails before its
+setup is modified. The proxy's human-readable logs go to stderr, including when
+MCP uses stdio, so they do not corrupt the MCP transport. The default log names
+methods and expands errors; use `--snoop-jsonrpc` to also show params, results,
+and routing details. See
+[JSON-RPC proxy](json-rpc-proxy.md).
+
 MCP tools require `network_name`. Node-scoped tools also require `node_id`.
+Node-scoped RPC and transaction tools continue to call that node's sidecar
+directly. Those calls bypass the canonical proxy and therefore do not appear in
+its snoop log.
 
 ## Basic Flow
 

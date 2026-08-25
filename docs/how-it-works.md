@@ -46,22 +46,32 @@ built node or sidecar.
    `casper-dev`.
 2. If generated node assets already exist and neither `--force-setup` nor
    `--setup-only` is used, resume from the existing network directory.
-3. If `--force-setup` is used, remove generated network assets while preserving
+3. For a run that will start processes, reserve the canonical JSON-RPC listener
+   at `0.0.0.0:11100`. A bind failure stops startup before an existing network
+   is rebuilt. `--setup-only` does not reserve the port.
+4. If `--force-setup` is used, remove generated network assets while preserving
    `hooks/`.
-4. If setup is needed, call the local setup pipeline described below.
-5. Ensure hook samples exist.
-6. If `state.json` does not exist yet, run `pre-genesis` if present and queue
+5. If setup is needed, call the local setup pipeline described below.
+6. Ensure hook samples exist.
+7. If `state.json` does not exist yet, run `pre-genesis` if present and queue
    `post-genesis` metadata.
-7. Create or refresh `state.json`.
-8. Start every node through the embedded launcher and start each sidecar as a
+8. Create or refresh `state.json`.
+9. Start every node through the embedded launcher and start each sidecar as a
    Tokio child process.
-9. Start the diagnostics proxy, control socket, SSE listeners, reactor-state
-   pollers, and exit watchers.
-10. On Ctrl-C or unexpected child exit, send signals directly to child PIDs and
+10. Start the JSON-RPC proxy from the reserved listener before hooks or SSE
+    collectors can issue RPC requests.
+11. Start the diagnostics proxy, control socket, SSE listeners, reactor-state
+    pollers, and exit watchers.
+12. On Ctrl-C or unexpected child exit, send signals directly to child PIDs and
     persist process state.
 
 There is no external `casper-node-launcher` process. The launcher state machine
 is embedded in this binary.
+
+The proxy reads the shared runtime state for every request, so added and
+restarted sidecars become eligible without restarting it. It shuts down with
+the managed network. See [JSON-RPC proxy](json-rpc-proxy.md) for the forwarding
+and logging contract.
 
 ## Generated Network Structure
 
@@ -206,7 +216,10 @@ Each node's `sidecar.toml` is copied from `sidecar-config.toml`, then rewritten:
 | `rpc_server.node_client.port` | Node binary port, `28101` for node-1. |
 
 The base port scheme is RPC `11000`, REST `14000`, SSE `18000`, network
-`22000`, and binary `28000`, with an offset of `100 + node_id`.
+`22000`, and binary `28000`. A node's port is
+`base + 100 + node_id`, so node 1 RPC is `11000 + 100 + 1 = 11101`.
+The canonical RPC proxy occupies the reserved `base + 100` address,
+`0.0.0.0:11100`, and forwards to the per-node RPC ports.
 
 ## Deterministic Accounts And Private Keys
 

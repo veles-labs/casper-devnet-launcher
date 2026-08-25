@@ -3,6 +3,7 @@ use crate::assets::{
     self, AddNodesOptions, AssetSelector, AssetsLayout, SetupOptions, StageProtocolOptions,
 };
 use crate::control::{ControlRequest, ControlResponse, ControlResult, send_request};
+use crate::jsonrpc_proxy::{self, JsonRpcProxyHandle};
 use crate::process::{self, StartPlan};
 use crate::state::{
     ProcessKind, ProcessStatus, STATE_FILE_NAME, State, spawn_pid_sync_tasks,
@@ -86,6 +87,10 @@ pub struct McpArgs {
 
     #[arg(long, value_name = "PATH")]
     net_path: Option<PathBuf>,
+
+    /// Show JSON-RPC params, results, and routing details in proxy logs.
+    #[arg(long)]
+    snoop_jsonrpc: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1134,6 +1139,7 @@ struct NetworkManager {
     assets_root: PathBuf,
     managed: Mutex<HashMap<String, Arc<ManagedNetwork>>>,
     http: reqwest::Client,
+    snoop_jsonrpc: bool,
 }
 
 #[derive(Debug)]
@@ -1150,10 +1156,14 @@ struct ManagedNetwork {
     asset_mutation_lock: Mutex<()>,
     sse_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     control_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    jsonrpc_proxy: Mutex<Option<JsonRpcProxyHandle>>,
 }
 
 impl ManagedNetwork {
     async fn is_running(&self) -> bool {
+        if self.shutdown.load(Ordering::SeqCst) {
+            return false;
+        }
         let state = self.state.lock().await;
         processes_running(&state)
     }
@@ -1161,6 +1171,11 @@ impl ManagedNetwork {
     async fn stop(&self) -> Result<()> {
         self.shutdown.store(true, Ordering::SeqCst);
         self.control_shutdown.store(true, Ordering::SeqCst);
+
+        let jsonrpc_proxy = self.jsonrpc_proxy.lock().await.take();
+        if let Some(proxy) = jsonrpc_proxy {
+            proxy.shutdown().await;
+        }
 
         if let Some(control_task) = self.control_task.lock().await.take() {
             control_task.abort();
@@ -1182,8 +1197,29 @@ impl ManagedNetwork {
     }
 }
 
+fn spawn_jsonrpc_proxy_failure_watcher(
+    network: Arc<ManagedNetwork>,
+    failure_rx: tokio::sync::oneshot::Receiver<String>,
+) {
+    tokio::spawn(async move {
+        let Ok(error) = failure_rx.await else {
+            return;
+        };
+        eprintln!(
+            "warning: {error}; stopping managed network '{}'",
+            network.layout.network_name()
+        );
+        if let Err(stop_error) = network.stop().await {
+            eprintln!(
+                "warning: failed to stop managed network '{}' after JSON-RPC proxy exit: {stop_error}",
+                network.layout.network_name()
+            );
+        }
+    });
+}
+
 impl NetworkManager {
-    async fn new(assets_root: PathBuf) -> Result<Self> {
+    async fn new(assets_root: PathBuf, snoop_jsonrpc: bool) -> Result<Self> {
         let http = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
@@ -1192,6 +1228,7 @@ impl NetworkManager {
             assets_root,
             managed: Mutex::new(HashMap::new()),
             http,
+            snoop_jsonrpc,
         })
     }
 
@@ -1221,9 +1258,17 @@ impl NetworkManager {
             managed.remove(&network_name)
         };
 
-        if let Some(existing) = maybe_existing {
-            let _ = existing.stop().await;
+        if let Some(existing) = maybe_existing
+            && let Err(error) = existing.stop().await
+        {
+            self.managed
+                .lock()
+                .await
+                .insert(network_name.clone(), existing);
+            return Err(error).with_context(|| format!("stop existing network '{network_name}'"));
         }
+
+        let jsonrpc_proxy_reservation = jsonrpc_proxy::reserve().await?;
 
         let force_setup = request.force_setup.unwrap_or(true);
         let requested_nodes = request.node_count.unwrap_or(DEFAULT_NODE_COUNT);
@@ -1336,8 +1381,16 @@ impl NetworkManager {
             asset_mutation_lock: Mutex::new(()),
             sse_tasks: Mutex::new(Vec::new()),
             control_task: Mutex::new(None),
+            jsonrpc_proxy: Mutex::new(None),
         });
         spawn_pid_sync_tasks(Arc::clone(&managed.state)).await;
+        let mut jsonrpc_proxy =
+            jsonrpc_proxy_reservation.start(Arc::clone(&managed.state), self.snoop_jsonrpc);
+        let jsonrpc_proxy_failure = jsonrpc_proxy
+            .take_failure_receiver()
+            .expect("new JSON-RPC proxy has a failure receiver");
+        *managed.jsonrpc_proxy.lock().await = Some(jsonrpc_proxy);
+        spawn_jsonrpc_proxy_failure_watcher(Arc::clone(&managed), jsonrpc_proxy_failure);
 
         self.spawn_sse_collectors(&managed).await;
         if let Err(err) = self.spawn_control_server(&managed).await {
@@ -3445,7 +3498,7 @@ pub async fn run(args: McpArgs) -> Result<()> {
         None => assets::default_assets_root()?,
     };
 
-    let manager = Arc::new(NetworkManager::new(assets_root).await?);
+    let manager = Arc::new(NetworkManager::new(assets_root, args.snoop_jsonrpc).await?);
 
     let result = match args.transport {
         McpTransport::Stdio => run_stdio(manager.clone()).await,

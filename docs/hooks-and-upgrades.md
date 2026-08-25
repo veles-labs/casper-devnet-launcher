@@ -125,6 +125,9 @@ networks/<network>/hooks/logs/
 The sample hooks show how to call `casper-devnet network <network> port --rpc`,
 issue an `info_get_status` JSON-RPC request, consume `block-added` JSON from
 stdin, and use `casper-devnet network <network> path [<protocol_version>]`.
+The `port --rpc` result is the stable
+`http://127.0.0.1:11100/rpc` reverse proxy rather than a per-node sidecar
+address.
 
 ## Managed Keys And Logs
 

@@ -3,6 +3,7 @@ pub mod cli;
 mod consensus_key_provider;
 pub mod control;
 mod diagnostics_port;
+mod jsonrpc_proxy;
 pub mod mcp;
 mod node_launcher;
 pub mod process;

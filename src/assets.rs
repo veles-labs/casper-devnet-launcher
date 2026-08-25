@@ -408,6 +408,14 @@ pub fn rpc_endpoint(node_id: u32) -> String {
     )
 }
 
+pub fn rpc_proxy_port() -> u32 {
+    DEVNET_BASE_PORT_RPC + DEVNET_NET_PORT_OFFSET
+}
+
+pub fn rpc_proxy_endpoint() -> String {
+    format!("http://127.0.0.1:{}/rpc", rpc_proxy_port())
+}
+
 pub fn binary_address(node_id: u32) -> String {
     format!("127.0.0.1:{}", node_port(DEVNET_BASE_PORT_BINARY, node_id))
 }
@@ -4172,6 +4180,13 @@ port = 2
             socket_path,
             std::env::temp_dir().join("my_network_with_spaces.socket")
         );
+    }
+
+    #[test]
+    fn rpc_proxy_uses_rpc_base_offset_port() {
+        assert_eq!(rpc_proxy_port(), 11100);
+        assert_eq!(rpc_proxy_endpoint(), "http://127.0.0.1:11100/rpc");
+        assert_eq!(rpc_endpoint(1), "http://127.0.0.1:11101/rpc");
     }
 
     #[test]

@@ -37,7 +37,7 @@ enum NetworkCommand {
     IsReady(NetworkIsReadyArgs),
     /// Print the chainspec path for a staged protocol version.
     Path(NetworkPathArgs),
-    /// Print a random live endpoint for a running node in the network.
+    /// Print a live endpoint for the running network.
     Port(NetworkPortArgs),
     /// Print REST /status for a specific node.
     Status(NetworkStatusArgs),
@@ -71,7 +71,7 @@ struct NetworkIsReadyArgs {
         .args(["rpc", "sse", "rest", "binary", "diagnostics"])
 ))]
 struct NetworkPortArgs {
-    /// Print a random node RPC URL.
+    /// Print the network's stable JSON-RPC proxy URL.
     #[arg(long, group = "endpoint")]
     rpc: bool,
 
@@ -261,6 +261,11 @@ async fn run_network_port(network_name: String, args: NetworkPortArgs) -> Result
         ));
     }
 
+    if selection == PortSelection::Rpc {
+        println!("{}", assets::rpc_proxy_endpoint());
+        return Ok(());
+    }
+
     let mut rng = rand::rng();
     let node_id = *node_ids.choose(&mut rng).expect("non-empty node ids");
     println!("{}", endpoint_for_selection(&layout, node_id, selection));
@@ -436,7 +441,7 @@ fn running_node_ids(state: &State) -> Vec<u32> {
 
 fn endpoint_for_selection(layout: &AssetsLayout, node_id: u32, selection: PortSelection) -> String {
     match selection {
-        PortSelection::Rpc => assets::rpc_endpoint(node_id),
+        PortSelection::Rpc => assets::rpc_proxy_endpoint(),
         PortSelection::Sse => assets::sse_endpoint(node_id),
         PortSelection::Rest => assets::rest_endpoint(node_id),
         PortSelection::Binary => assets::binary_address(node_id),
@@ -847,7 +852,7 @@ mod tests {
         );
         assert_eq!(
             endpoint_for_selection(&layout, 2, PortSelection::Rpc),
-            "http://127.0.0.1:11102/rpc"
+            "http://127.0.0.1:11100/rpc"
         );
         assert_eq!(
             endpoint_for_selection(&layout, 2, PortSelection::Diagnostics),

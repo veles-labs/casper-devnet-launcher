@@ -51,6 +51,7 @@ Options:
 | `--delay <seconds>` | Genesis activation delay. Default: `3`. |
 | `--log-level <level>` | Child process log level passed as `RUST_LOG`. Default: `info`. |
 | `--node-log-format <format>` | Node logging format written to config. Default: `json`. |
+| `--snoop-jsonrpc` | Show JSON-RPC params, results, and routing details in the proxy's human-readable stderr logs. |
 | `--setup-only` | Create generated assets and exit without starting processes. |
 | `--force-setup` | Rebuild generated assets even when they already exist. |
 | `--seed <string>` | Deterministic seed for devnet key generation. Default: `default`. |
@@ -69,6 +70,12 @@ before launching. `--setup-only` writes configs that reference
 `keys/secret_key.pem`, but it does not create regular consensus secret key PEM
 files. Managed `start` and MCP runs use one-shot inherited pipe key delivery at
 runtime.
+
+When processes are started, the canonical JSON-RPC endpoint is
+`http://127.0.0.1:11100/rpc`. Proxy logs name each method by default and expand
+error responses; `--snoop-jsonrpc` also shows params, results, and routing
+details. See
+[JSON-RPC proxy](json-rpc-proxy.md).
 
 ## `casper-devnet assets`
 
@@ -167,7 +174,7 @@ casper-devnet network <NETWORK_NAME> <COMMAND>
 | `add-nodes` | Add managed nodes to a running network. |
 | `is-ready` | Check whether a network has observed a block. |
 | `path` | Print the network root or staged config paths. |
-| `port` | Print a random live endpoint for a running node. |
+| `port` | Print the canonical RPC proxy or a random live node endpoint. |
 | `status` | Print REST `/status` for a specific node. |
 | `stage-protocol` | Stage a protocol upgrade. |
 
@@ -194,6 +201,9 @@ casper-devnet network casper-dev port --diagnostics
 
 `port` prefers the live control socket when a network is actively managed by
 `start` or MCP. If live discovery is unavailable, it falls back to `state.json`.
+The `--rpc` selector is different: it always prints the stable
+`http://127.0.0.1:11100/rpc` proxy endpoint. The other selectors choose a
+running node.
 
 Stage a protocol upgrade:
 
@@ -226,8 +236,10 @@ Options:
 | `--http-bind <addr:port>` | HTTP bind address. Default: `127.0.0.1:32100`. |
 | `--http-path <path>` | HTTP mount path. Default: `/mcp`. |
 | `--net-path <path>` | Override network runtime root. |
+| `--snoop-jsonrpc` | Show JSON-RPC params, results, and routing details in the proxy's human-readable stderr logs. |
 
-See [MCP workflow](mcp.md) for client configuration and MCP tool usage.
+See [MCP workflow](mcp.md) for client configuration and MCP tool usage, and
+[JSON-RPC proxy](json-rpc-proxy.md) for proxy behavior and logs.
 
 ## `casper-devnet derive`
 

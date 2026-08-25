@@ -43,6 +43,6 @@ COPY --from=builder /opt/casper-devnet-data /opt/casper-devnet-data
 
 VOLUME ["/opt/casper-devnet-data"]
 
-EXPOSE 11101 14101 18101 22101 28101
+EXPOSE 11100 14101 18101 22101 28101
 
 CMD ["casper-devnet", "start"]

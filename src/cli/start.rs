@@ -4,6 +4,7 @@ use crate::assets::{
 use crate::cli::common::{DEFAULT_SEED, is_file, shorten_home_path};
 use crate::control::{ControlRequest, ControlResponse, ControlResult};
 use crate::diagnostics_port;
+use crate::jsonrpc_proxy;
 use crate::process::{self, ProcessHandle, RunningProcess, StartPlan};
 use crate::state::{
     ProcessKind, ProcessRecord, ProcessStatus, STATE_FILE_NAME, State, spawn_pid_sync_tasks,
@@ -100,6 +101,10 @@ pub(crate) struct StartArgs {
     #[arg(long)]
     force_setup: bool,
 
+    /// Show JSON-RPC params, results, and routing details in proxy logs.
+    #[arg(long)]
+    snoop_jsonrpc: bool,
+
     /// Deterministic seed for devnet key generation.
     #[arg(long, default_value = DEFAULT_SEED)]
     seed: Arc<str>,
@@ -126,6 +131,8 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
     if args.setup_only {
         return run_setup_only(&layout, &args).await;
     }
+
+    let jsonrpc_proxy_reservation = jsonrpc_proxy::reserve().await?;
 
     let setup_result = if args.force_setup {
         assets::teardown(&layout).await?;
@@ -165,6 +172,8 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
         process::start(&layout, &plan, &mut state).await?
     };
     spawn_pid_sync_tasks(Arc::clone(&state)).await;
+    let mut jsonrpc_proxy =
+        Some(jsonrpc_proxy_reservation.start(Arc::clone(&state), args.snoop_jsonrpc));
 
     print_pids(&started);
     print_start_banner(&layout, &started).await;
@@ -191,6 +200,11 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
     };
 
     let (event_tx, mut event_rx) = unbounded_channel();
+    let jsonrpc_proxy_failure = jsonrpc_proxy
+        .as_mut()
+        .and_then(|proxy| proxy.take_failure_receiver())
+        .expect("new JSON-RPC proxy has a failure receiver");
+    spawn_jsonrpc_proxy_failure_watcher(jsonrpc_proxy_failure, event_tx.clone());
     spawn_ctrlc_listener(event_tx.clone());
     spawn_exit_watchers(started, event_tx.clone());
     let planned_exits = Arc::new(Mutex::new(HashSet::<(String, u32)>::new()));
@@ -219,6 +233,9 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
     while let Some(event) = event_rx.recv().await {
         match event {
             RunEvent::CtrlC => {
+                if let Some(proxy) = jsonrpc_proxy.take() {
+                    proxy.shutdown().await;
+                }
                 if let Some(proxy) = diagnostics_proxy.take() {
                     proxy.shutdown();
                 }
@@ -229,6 +246,24 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
                 process::stop(&mut state).await?;
                 break;
             }
+            RunEvent::JsonRpcProxyExit { error } => {
+                if let Some(proxy) = jsonrpc_proxy.take() {
+                    proxy.shutdown().await;
+                }
+                if let Some(proxy) = diagnostics_proxy.take() {
+                    proxy.shutdown();
+                }
+                if let Some(server) = control_server.take() {
+                    server.shutdown().await;
+                }
+                let mut state = state.lock().await;
+                if let Err(stop_error) = process::stop(&mut state).await {
+                    return Err(anyhow!(
+                        "{error}; additionally failed to stop managed processes: {stop_error}"
+                    ));
+                }
+                return Err(anyhow!(error));
+            }
             RunEvent::ProcessExit {
                 id,
                 pid,
@@ -237,6 +272,9 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
             } => {
                 if is_planned_process_exit(&planned_exits, &id, pid).await {
                     continue;
+                }
+                if let Some(proxy) = jsonrpc_proxy.take() {
+                    proxy.shutdown().await;
                 }
                 if let Some(proxy) = diagnostics_proxy.take() {
                     proxy.shutdown();
@@ -360,6 +398,7 @@ async fn format_network_details(layout: &AssetsLayout, processes: &[RunningProce
 
     let mut lines = Vec::new();
     lines.push("network details".to_string());
+    lines.push(format!("  json-rpc: {}", assets::rpc_proxy_endpoint()));
     for node_id in node_ids {
         let node_pid = node_pids
             .get(&node_id)
@@ -392,7 +431,6 @@ async fn format_network_details(layout: &AssetsLayout, processes: &[RunningProce
         lines.push("    endpoints".to_string());
         lines.push(format!("      rest:   {}", assets::rest_endpoint(node_id)));
         lines.push(format!("      sse:    {}", assets::sse_endpoint(node_id)));
-        lines.push(format!("      rpc:    {}", assets::rpc_endpoint(node_id)));
         lines.push(format!("      binary: {}", assets::binary_address(node_id)));
         lines.push(format!(
             "      diagnostics: {}",
@@ -538,6 +576,9 @@ fn unique_node_ids(processes: &[RunningProcess]) -> Vec<u32> {
 
 enum RunEvent {
     CtrlC,
+    JsonRpcProxyExit {
+        error: String,
+    },
     ProcessExit {
         id: String,
         pid: Option<u32>,
@@ -573,6 +614,17 @@ fn spawn_ctrlc_listener(tx: UnboundedSender<RunEvent>) {
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
             let _ = tx.send(RunEvent::CtrlC);
+        }
+    });
+}
+
+fn spawn_jsonrpc_proxy_failure_watcher(
+    failure_rx: tokio::sync::oneshot::Receiver<String>,
+    tx: UnboundedSender<RunEvent>,
+) {
+    tokio::spawn(async move {
+        if let Ok(error) = failure_rx.await {
+            let _ = tx.send(RunEvent::JsonRpcProxyExit { error });
         }
     });
 }
@@ -1824,6 +1876,7 @@ port = 2
             node_log_format: "json".to_string(),
             setup_only: true,
             force_setup: false,
+            snoop_jsonrpc: false,
             seed: Arc::from(DEFAULT_SEED),
         })
         .await
