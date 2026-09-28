@@ -6,8 +6,27 @@ Semantic Versioning.
 
 ## [Unreleased]
 ### Added
+- Add a canonical JSON-RPC proxy for CLI- and MCP-managed networks at
+  `http://127.0.0.1:11100/rpc` by default. It routes requests to live sidecars
+  without retrying, returns `502` or `503` when forwarding is unavailable, and
+  is shown by `network <network> port --rpc` and CLI startup output. The Docker
+  image exposes port `11100`.
+- Add `--snoop-jsonrpc` to `start` and `mcp` for RPC parameters, results, and
+  routing details. Default proxy logs show method names and error responses.
+- Add `--account <user-N|validator-N>` to `derive` for network-scoped aliases
+  from `derived-accounts.csv`, and `--secret-key-format raw` for hexadecimal
+  secret key output. Legacy derived-account CSV files remain supported.
+- Add per-network port offsets through `start --port-offset` and the MCP
+  `spawn_network` `port_offset` field. Offsets from `0` to `2900` are saved with
+  the network, reused on resume, and shift node and RPC proxy ports plus the
+  CLI diagnostics proxy port. Changing an existing network's offset requires
+  a forced setup.
 
 ### Changed
+- Require a network name and exactly one of `--account` or `--path` for
+  `derive`; `--path` still accepts a literal BIP32 derivation path.
+- Reorganize the README into a concise overview linked to detailed CLI,
+  setup, MCP, hooks, diagnostics, and JSON-RPC proxy documentation.
 
 ### Deprecated
 
