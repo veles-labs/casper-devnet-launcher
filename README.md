@@ -146,6 +146,18 @@ casper-devnet start --force-setup \
   --chainspec-override 'core.minimum_era_height=1'
 ```
 
+To run two networks at once, start each in a separate terminal and give the
+second a disjoint port range. The offset is saved with its network and reused
+on later starts:
+
+```bash
+casper-devnet start --network-name alpha --seed alpha
+casper-devnet start --network-name beta --seed beta --port-offset 1000
+```
+
+For `beta`, the RPC proxy is at `http://127.0.0.1:12100/rpc`. See the
+[CLI reference](docs/cli-reference.md) for the complete port scheme.
+
 Inspect managed networks:
 
 ```bash
@@ -184,8 +196,9 @@ casper-devnet mcp --snoop-jsonrpc
 ```
 
 MCP does not auto-start a network. Use `spawn_network`, `wait_network_ready`,
-then the network tools exposed by the MCP server. Transaction construction rules
-and client configuration examples are in [MCP workflow](docs/mcp.md).
+then the network tools exposed by the MCP server. `spawn_network` accepts
+`port_offset` for concurrent networks. Transaction construction rules and
+client configuration examples are in [MCP workflow](docs/mcp.md).
 
 Stage a protocol upgrade:
 

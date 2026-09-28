@@ -20,13 +20,14 @@ Defaults:
 `casper-devnet mcp` does not auto-start a network. Managed networks are stopped
 when the MCP server exits.
 
-An MCP-managed network also serves the canonical reverse proxy at
-`http://127.0.0.1:11100/rpc`. Because this is a fixed process-wide address, only
-one managed network can run at a time; starting a second one fails before its
-setup is modified. The proxy's human-readable logs go to stderr, including when
-MCP uses stdio, so they do not corrupt the MCP transport. The default log names
-methods and expands errors; use `--snoop-jsonrpc` to also show params, results,
-and routing details. See
+By default, an MCP-managed network serves its canonical reverse proxy at
+`http://127.0.0.1:11100/rpc`. Pass `port_offset` to `spawn_network` to run
+networks with distinct port ranges. For example, offset `1000` moves the proxy
+to `http://127.0.0.1:12100/rpc` and node 1's RPC endpoint to port `12101`.
+The proxy's human-readable logs go to stderr, including when MCP uses stdio,
+so they do not corrupt the MCP transport. The default log names methods and
+expands errors; use `--snoop-jsonrpc` to also show params, results, and routing
+details. See
 [JSON-RPC proxy](json-rpc-proxy.md).
 
 MCP tools require `network_name`. Node-scoped tools also require `node_id`.
@@ -45,6 +46,17 @@ Use MCP tools in this order:
 
 `spawn_network` defaults to `force_setup=true` for fresh setup. Set
 `force_setup=false` to resume existing generated assets.
+
+`spawn_network` accepts `port_offset` from `0` to `2900`. It defaults to the
+network's saved offset, or `0` for a new network, and returns the effective
+offset. For concurrent networks, make separate `spawn_network` calls with
+`{"network_name":"alpha"}` and `{"network_name":"beta","port_offset":1000}`.
+
+The offset is saved with generated assets. To resume `beta`, call
+`spawn_network` with `{"network_name":"beta","force_setup":false}`; its saved
+offset is reused. Changing the offset for an existing network requires
+`force_setup=true` because generated node and sidecar configs contain the old
+ports.
 
 `wait_network_ready` waits for running processes, healthy REST `/status`,
 `reactor_state=Validate`, and the first observed block.

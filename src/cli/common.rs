@@ -49,12 +49,15 @@ pub(crate) async fn is_control_socket(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) async fn read_current_era_from_status(node_id: u32) -> Result<Option<u64>> {
+pub(crate) async fn read_current_era_from_status(
+    node_id: u32,
+    port_offset: u32,
+) -> Result<Option<u64>> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(2))
         .build()?;
-    let url = format!("{}/status", assets::rest_endpoint(node_id));
+    let url = format!("{}/status", assets::rest_endpoint(node_id, port_offset));
     let response = client.get(&url).send().await?;
     if response.status() != reqwest::StatusCode::OK {
         return Ok(None);

@@ -44,6 +44,7 @@ struct ProxyState {
 pub(crate) struct JsonRpcProxyReservation {
     listener: TcpListener,
     http: reqwest::Client,
+    port_offset: u32,
 }
 
 #[derive(Debug)]
@@ -60,7 +61,7 @@ impl JsonRpcProxyReservation {
         processes: Arc<Mutex<ProcessState>>,
         snoop_jsonrpc: bool,
     ) -> JsonRpcProxyHandle {
-        let config = ProxyConfig::production(snoop_jsonrpc);
+        let config = ProxyConfig::production(snoop_jsonrpc, self.port_offset);
         start_with_config(self.listener, self.http, processes, config)
     }
 }
@@ -103,22 +104,25 @@ struct ProxyConfig {
 }
 
 impl ProxyConfig {
-    fn production(snoop_jsonrpc: bool) -> Self {
+    fn production(snoop_jsonrpc: bool, port_offset: u32) -> Self {
         Self {
             snoop_jsonrpc,
-            upstream_resolver: Arc::new(assets::rpc_endpoint),
+            upstream_resolver: Arc::new(move |node_id| assets::rpc_endpoint(node_id, port_offset)),
             node_selector: Arc::new(select_random_node),
             log_sink: Arc::new(|line| eprintln!("{line}")),
         }
     }
 }
 
-pub(crate) async fn reserve() -> Result<JsonRpcProxyReservation> {
-    let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, assets::rpc_proxy_port() as u16));
-    reserve_at(address).await
+pub(crate) async fn reserve(port_offset: u32) -> Result<JsonRpcProxyReservation> {
+    let address = SocketAddr::from((
+        Ipv4Addr::UNSPECIFIED,
+        assets::rpc_proxy_port(port_offset) as u16,
+    ));
+    reserve_at(address, port_offset).await
 }
 
-async fn reserve_at(address: SocketAddr) -> Result<JsonRpcProxyReservation> {
+async fn reserve_at(address: SocketAddr, port_offset: u32) -> Result<JsonRpcProxyReservation> {
     let listener = TcpListener::bind(address)
         .await
         .with_context(|| format!("bind JSON-RPC proxy to {address}"))?;
@@ -129,7 +133,11 @@ async fn reserve_at(address: SocketAddr) -> Result<JsonRpcProxyReservation> {
         .pool_max_idle_per_host(0)
         .build()
         .context("build JSON-RPC proxy HTTP client")?;
-    Ok(JsonRpcProxyReservation { listener, http })
+    Ok(JsonRpcProxyReservation {
+        listener,
+        http,
+        port_offset,
+    })
 }
 
 fn start_with_config(
@@ -937,7 +945,7 @@ mod tests {
         upstream: String,
         snoop_jsonrpc: bool,
     ) -> (SocketAddr, JsonRpcProxyHandle, Arc<StdMutex<Vec<String>>>) {
-        let reservation = reserve_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        let reservation = reserve_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), 0)
             .await
             .unwrap();
         let address = reservation.listener.local_addr().unwrap();
@@ -977,15 +985,15 @@ mod tests {
 
     #[tokio::test]
     async fn reservation_rejects_conflicts_before_server_start() {
-        let first = reserve_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        let first = reserve_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), 0)
             .await
             .unwrap();
         let address = first.listener.local_addr().unwrap();
 
-        assert!(reserve_at(address).await.is_err());
+        assert!(reserve_at(address, 0).await.is_err());
 
         drop(first);
-        let rebound = reserve_at(address).await.unwrap();
+        let rebound = reserve_at(address, 0).await.unwrap();
         drop(rebound);
     }
 
@@ -1338,7 +1346,7 @@ mod tests {
         ));
         let processes = Arc::new(Mutex::new(state));
         let resolver_calls = Arc::new(AtomicU64::new(0));
-        let reservation = reserve_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        let reservation = reserve_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), 0)
             .await
             .unwrap();
         let proxy_address = reservation.listener.local_addr().unwrap();

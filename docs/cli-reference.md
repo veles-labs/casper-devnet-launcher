@@ -34,6 +34,7 @@ casper-devnet start --custom-asset dev
 casper-devnet start --asset 2.1.3 --protocol-version 2.2.0
 casper-devnet start --setup-only
 casper-devnet start --force-setup
+casper-devnet start --network-name beta --port-offset 1000
 ```
 
 Options:
@@ -42,6 +43,7 @@ Options:
 | --- | --- |
 | `--network-name <name>` | Network name used in paths and configs. Default: `casper-dev`. |
 | `--net-path <path>` | Override the base path for network runtime assets. |
+| `--port-offset <n>` | Add `n` to every node, RPC proxy, and diagnostics port. Range: `0`–`2900`. Defaults to the saved network offset, or `0` for a new network. |
 | `--asset <version>` | Versioned asset from the assets store, for example `2.1.3`. |
 | `--custom-asset <name>` | Custom asset from `assets/custom/<name>`. |
 | `--protocol-version <version>` | Protocol version to write into the generated chainspec. |
@@ -65,13 +67,19 @@ Overrides are applied before launcher defaults, so `--protocol-version`,
 `--delay`, `--network-name`, and `--node-count` still control their generated
 chainspec fields.
 
+Use distinct, non-overlapping offsets for concurrent `start` processes. Setup
+stores the offset in the network directory, so a later `start` or `network ...
+port` call reuses it. Changing an existing network's offset requires
+`--force-setup` because its generated node and sidecar configs contain the old
+ports.
+
 Use `--setup-only` when you want to tweak generated chainspecs or node configs
 before launching. `--setup-only` writes configs that reference
 `keys/secret_key.pem`, but it does not create regular consensus secret key PEM
 files. Managed `start` and MCP runs use one-shot inherited pipe key delivery at
 runtime.
 
-When processes are started, the canonical JSON-RPC endpoint is
+With the default offset, the canonical JSON-RPC endpoint is
 `http://127.0.0.1:11100/rpc`. Proxy logs name each method by default and expand
 error responses; `--snoop-jsonrpc` also shows params, results, and routing
 details. See
@@ -201,9 +209,9 @@ casper-devnet network casper-dev port --diagnostics
 
 `port` prefers the live control socket when a network is actively managed by
 `start` or MCP. If live discovery is unavailable, it falls back to `state.json`.
-The `--rpc` selector is different: it always prints the stable
-`http://127.0.0.1:11100/rpc` proxy endpoint. The other selectors choose a
-running node.
+The `--rpc` selector is different: it prints the stable proxy endpoint at
+`http://127.0.0.1:(11100 + port_offset)/rpc` (`11100` by default). The other
+selectors choose a running node.
 
 Stage a protocol upgrade:
 

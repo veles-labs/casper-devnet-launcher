@@ -35,8 +35,11 @@ impl DiagnosticsProxyHandle {
     }
 }
 
-pub async fn spawn(layout: &AssetsLayout) -> Result<DiagnosticsProxyHandle> {
-    let addr = SocketAddr::from(([127, 0, 0, 1], assets::diagnostics_proxy_port() as u16));
+pub async fn spawn(layout: &AssetsLayout, port_offset: u32) -> Result<DiagnosticsProxyHandle> {
+    let addr = SocketAddr::from((
+        [127, 0, 0, 1],
+        assets::diagnostics_proxy_port(port_offset) as u16,
+    ));
     let state = DiagnosticsState {
         network_name: Arc::from(layout.network_name()),
     };

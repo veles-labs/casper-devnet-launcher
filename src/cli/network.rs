@@ -237,6 +237,7 @@ async fn run_network_port(network_name: String, args: NetworkPortArgs) -> Result
     };
     let selection = args.selection();
     let layout = AssetsLayout::new(assets_root, network_name);
+    let port_offset = assets::saved_port_offset(&layout).await?;
     let net_dir = layout.net_dir();
     if !is_dir(&net_dir).await {
         return Err(anyhow!(
@@ -262,13 +263,16 @@ async fn run_network_port(network_name: String, args: NetworkPortArgs) -> Result
     }
 
     if selection == PortSelection::Rpc {
-        println!("{}", assets::rpc_proxy_endpoint());
+        println!("{}", assets::rpc_proxy_endpoint(port_offset));
         return Ok(());
     }
 
     let mut rng = rand::rng();
     let node_id = *node_ids.choose(&mut rng).expect("non-empty node ids");
-    println!("{}", endpoint_for_selection(&layout, node_id, selection));
+    println!(
+        "{}",
+        endpoint_for_selection(&layout, node_id, selection, port_offset)
+    );
     Ok(())
 }
 
@@ -282,6 +286,7 @@ async fn run_network_status(network_name: String, args: NetworkStatusArgs) -> Re
         None => assets::default_assets_root()?,
     };
     let layout = AssetsLayout::new(assets_root, network_name);
+    let port_offset = assets::saved_port_offset(&layout).await?;
     let net_dir = layout.net_dir();
     if !is_dir(&net_dir).await {
         return Err(anyhow!(
@@ -291,7 +296,10 @@ async fn run_network_status(network_name: String, args: NetworkStatusArgs) -> Re
         ));
     }
 
-    let url = format!("{}/status", assets::rest_endpoint(args.node_id));
+    let url = format!(
+        "{}/status",
+        assets::rest_endpoint(args.node_id, port_offset)
+    );
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(4))
@@ -380,6 +388,7 @@ async fn run_network_is_ready(network_name: String, args: NetworkIsReadyArgs) ->
         None => assets::default_assets_root()?,
     };
     let layout = AssetsLayout::new(assets_root, network_name);
+    let port_offset = assets::saved_port_offset(&layout).await?;
     let argv0 = std::env::args()
         .next()
         .unwrap_or_else(|| "casper-devnet".to_string());
@@ -403,7 +412,7 @@ async fn run_network_is_ready(network_name: String, args: NetworkIsReadyArgs) ->
         return Err(anyhow!("network is not ready yet"));
     }
 
-    ensure_rest_ready(&state).await?;
+    ensure_rest_ready(&state, port_offset).await?;
     Ok(())
 }
 
@@ -439,12 +448,17 @@ fn running_node_ids(state: &State) -> Vec<u32> {
     node_ids
 }
 
-fn endpoint_for_selection(layout: &AssetsLayout, node_id: u32, selection: PortSelection) -> String {
+fn endpoint_for_selection(
+    layout: &AssetsLayout,
+    node_id: u32,
+    selection: PortSelection,
+    port_offset: u32,
+) -> String {
     match selection {
-        PortSelection::Rpc => assets::rpc_proxy_endpoint(),
-        PortSelection::Sse => assets::sse_endpoint(node_id),
-        PortSelection::Rest => assets::rest_endpoint(node_id),
-        PortSelection::Binary => assets::binary_address(node_id),
+        PortSelection::Rpc => assets::rpc_proxy_endpoint(port_offset),
+        PortSelection::Sse => assets::sse_endpoint(node_id, port_offset),
+        PortSelection::Rest => assets::rest_endpoint(node_id, port_offset),
+        PortSelection::Binary => assets::binary_address(node_id, port_offset),
         PortSelection::Diagnostics => {
             assets::diagnostics_socket_path(layout.network_name(), node_id)
         }
@@ -652,7 +666,7 @@ fn is_pid_running(pid: u32) -> bool {
     }
 }
 
-async fn ensure_rest_ready(state: &State) -> Result<()> {
+async fn ensure_rest_ready(state: &State, port_offset: u32) -> Result<()> {
     let node_ids: HashSet<u32> = state
         .processes
         .iter()
@@ -674,7 +688,7 @@ async fn ensure_rest_ready(state: &State) -> Result<()> {
         .build()?;
 
     for node_id in node_ids {
-        let url = format!("{}/status", assets::rest_endpoint(node_id));
+        let url = format!("{}/status", assets::rest_endpoint(node_id, port_offset));
         let response = match client.get(&url).send().await {
             Ok(response) => response,
             Err(_) => return Err(anyhow!("network is not ready yet")),
@@ -851,11 +865,15 @@ mod tests {
             "casper-dev".to_string(),
         );
         assert_eq!(
-            endpoint_for_selection(&layout, 2, PortSelection::Rpc),
+            endpoint_for_selection(&layout, 2, PortSelection::Rpc, 0),
             "http://127.0.0.1:11100/rpc"
         );
         assert_eq!(
-            endpoint_for_selection(&layout, 2, PortSelection::Diagnostics),
+            endpoint_for_selection(&layout, 2, PortSelection::Rpc, 1000),
+            "http://127.0.0.1:12100/rpc"
+        );
+        assert_eq!(
+            endpoint_for_selection(&layout, 2, PortSelection::Diagnostics, 0),
             crate::assets::diagnostics_socket_path("casper-dev", 2)
         );
     }

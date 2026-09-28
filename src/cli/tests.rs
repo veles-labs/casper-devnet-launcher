@@ -114,6 +114,11 @@ fn start_accepts_one_asset_selector() {
 }
 
 #[test]
+fn start_accepts_port_offset() {
+    assert!(Cli::try_parse_from(["nctl", "start", "--port-offset", "1000"]).is_ok());
+}
+
+#[test]
 fn start_accepts_chainspec_overrides() {
     assert!(
         Cli::try_parse_from([

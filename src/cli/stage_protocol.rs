@@ -80,6 +80,7 @@ pub(crate) async fn run(network_name: String, args: StageProtocolArgs) -> Result
         None => assets::default_assets_root()?,
     };
     let layout = AssetsLayout::new(assets_root, network_name);
+    let port_offset = assets::saved_port_offset(&layout).await?;
     if !layout.exists().await {
         return Err(anyhow!(
             "assets for {} not found under {}; run `start --setup-only` first",
@@ -107,7 +108,7 @@ pub(crate) async fn run(network_name: String, args: StageProtocolArgs) -> Result
     };
     let socket_path = layout.control_socket_path();
     if is_control_socket(&socket_path).await {
-        if let Ok(Some(current_era)) = read_current_era_from_status(1).await
+        if let Ok(Some(current_era)) = read_current_era_from_status(1, port_offset).await
             && args.activation_point <= current_era
         {
             return Err(anyhow!(
@@ -176,6 +177,7 @@ pub(crate) async fn run(network_name: String, args: StageProtocolArgs) -> Result
             protocol_version: args.protocol_version.clone(),
             activation_point: args.activation_point,
             chainspec_overrides: args.chainspec_overrides.clone(),
+            port_offset,
         },
     )
     .await?;

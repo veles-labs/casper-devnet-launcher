@@ -234,7 +234,7 @@ impl McpServer {
             .await
             .map_err(to_mcp_error)?;
         ensure_running_network(&network).await?;
-        let status = fetch_rest_status(request.node_id)
+        let status = fetch_rest_status(request.node_id, network.port_offset)
             .await
             .map_err(to_mcp_error)?;
         Ok(ok_value(status))
@@ -255,7 +255,7 @@ impl McpServer {
         ensure_running_network(&network).await?;
         let value = self
             .manager
-            .raw_rpc_query(request.node_id, &request.method, request.params)
+            .raw_rpc_query(&network, request.node_id, &request.method, request.params)
             .await
             .map_err(to_mcp_error)?;
         Ok(ok_value(value))
@@ -280,7 +280,7 @@ impl McpServer {
                 .map_err(to_mcp_error)?;
         let response = self
             .manager
-            .raw_rpc_query(request.node_id, "query_balance", Some(params))
+            .raw_rpc_query(&network, request.node_id, "query_balance", Some(params))
             .await
             .map_err(to_mcp_error)?;
         Ok(ok_value(
@@ -303,7 +303,7 @@ impl McpServer {
         ensure_running_network(&network).await?;
 
         let (block_id, state_root_hash) = resolve_global_state_identifier(
-            &request.network_name,
+            &network,
             request.node_id,
             request.block_id.as_deref(),
             request.state_root_hash.as_deref(),
@@ -319,7 +319,12 @@ impl McpServer {
         .map_err(to_mcp_error)?;
         let response = self
             .manager
-            .raw_rpc_query(request.node_id, "query_global_state", Some(params))
+            .raw_rpc_query(
+                &network,
+                request.node_id,
+                "query_global_state",
+                Some(params),
+            )
             .await
             .map_err(to_mcp_error)?;
 
@@ -342,7 +347,7 @@ impl McpServer {
 
         let value = fetch_block_result(
             &self.manager,
-            &request.network_name,
+            &network,
             request.node_id,
             request.block_id.as_deref(),
         )
@@ -396,7 +401,7 @@ impl McpServer {
 
         let value = fetch_block_result(
             &self.manager,
-            &request.network_name,
+            &network,
             request.node_id,
             request.block_id.as_deref(),
         )
@@ -553,7 +558,7 @@ impl McpServer {
         let mut transaction = parse_transaction_json(request.transaction)?;
         transaction.sign(&signer.secret_key);
 
-        let rpc = mcp_rpc_client(&request.network_name, request.node_id).map_err(to_mcp_error)?;
+        let rpc = mcp_rpc_client(&network, request.node_id).map_err(to_mcp_error)?;
         let response = rpc
             .put_transaction(transaction)
             .await
@@ -619,7 +624,7 @@ impl McpServer {
 
         let chain_name = match request.chain_name {
             Some(value) => value,
-            None => fetch_chain_name(&request.network_name, request.node_id)
+            None => fetch_chain_name(&network, request.node_id)
                 .await
                 .map_err(to_mcp_error)?,
         };
@@ -723,7 +728,7 @@ impl McpServer {
 
         let chain_name = match request.chain_name {
             Some(value) => value,
-            None => fetch_chain_name(&request.network_name, request.node_id)
+            None => fetch_chain_name(&network, request.node_id)
                 .await
                 .map_err(to_mcp_error)?,
         };
@@ -832,7 +837,7 @@ impl McpServer {
 
         let chain_name = match request.chain_name {
             Some(value) => value,
-            None => fetch_chain_name(&request.network_name, request.node_id)
+            None => fetch_chain_name(&network, request.node_id)
                 .await
                 .map_err(to_mcp_error)?,
         };
@@ -950,7 +955,7 @@ impl McpServer {
 
         let chain_name = match request.chain_name {
             Some(value) => value,
-            None => fetch_chain_name(&request.network_name, request.node_id)
+            None => fetch_chain_name(&network, request.node_id)
                 .await
                 .map_err(to_mcp_error)?,
         };
@@ -961,7 +966,7 @@ impl McpServer {
             .build()
             .map_err(to_mcp_error)?;
 
-        let rpc = mcp_rpc_client(&request.network_name, request.node_id).map_err(to_mcp_error)?;
+        let rpc = mcp_rpc_client(&network, request.node_id).map_err(to_mcp_error)?;
         let response = rpc
             .put_transaction(Transaction::V1(tx))
             .await
@@ -1029,7 +1034,7 @@ impl McpServer {
 
         let chain_name = match request.chain_name {
             Some(value) => value,
-            None => fetch_chain_name(&request.network_name, request.node_id)
+            None => fetch_chain_name(&network, request.node_id)
                 .await
                 .map_err(to_mcp_error)?,
         };
@@ -1040,7 +1045,7 @@ impl McpServer {
             .build()
             .map_err(to_mcp_error)?;
 
-        let rpc = mcp_rpc_client(&request.network_name, request.node_id).map_err(to_mcp_error)?;
+        let rpc = mcp_rpc_client(&network, request.node_id).map_err(to_mcp_error)?;
         let response = rpc
             .put_transaction(Transaction::V1(tx))
             .await
@@ -1074,7 +1079,7 @@ impl McpServer {
         let poll = Duration::from_millis(request.poll_interval_millis.unwrap_or(1_000));
         let tx_hash =
             parse_transaction_hash_input(&request.transaction_hash).map_err(to_mcp_error)?;
-        let rpc = mcp_rpc_client(&request.network_name, request.node_id).map_err(to_mcp_error)?;
+        let rpc = mcp_rpc_client(&network, request.node_id).map_err(to_mcp_error)?;
         let deadline = Instant::now() + timeout;
 
         loop {
@@ -1118,7 +1123,7 @@ impl McpServer {
 
         let tx_hash =
             parse_transaction_hash_input(&request.transaction_hash).map_err(to_mcp_error)?;
-        let rpc = mcp_rpc_client(&request.network_name, request.node_id).map_err(to_mcp_error)?;
+        let rpc = mcp_rpc_client(&network, request.node_id).map_err(to_mcp_error)?;
         let response = rpc.get_transaction(tx_hash).await.map_err(to_mcp_error)?;
 
         Ok(ok_value(
@@ -1145,6 +1150,7 @@ struct NetworkManager {
 #[derive(Debug)]
 struct ManagedNetwork {
     layout: AssetsLayout,
+    port_offset: u32,
     state: Arc<Mutex<State>>,
     node_count: AtomicU32,
     rust_log: String,
@@ -1197,6 +1203,22 @@ impl ManagedNetwork {
     }
 }
 
+fn select_port_offset(
+    requested: Option<u32>,
+    saved: u32,
+    assets_exist: bool,
+    force_setup: bool,
+) -> Result<u32> {
+    let port_offset = requested.unwrap_or(saved);
+    assets::validate_port_offset(port_offset)?;
+    if assets_exist && !force_setup && port_offset != saved {
+        return Err(anyhow!(
+            "network uses port offset {saved}; set force_setup=true to change it"
+        ));
+    }
+    Ok(port_offset)
+}
+
 fn spawn_jsonrpc_proxy_failure_watcher(
     network: Arc<ManagedNetwork>,
     failure_rx: tokio::sync::oneshot::Receiver<String>,
@@ -1241,15 +1263,29 @@ impl NetworkManager {
             return Err(anyhow!("network_name must not be empty"));
         }
 
+        let force_setup = request.force_setup.unwrap_or(true);
+        let layout = AssetsLayout::new(self.assets_root.clone(), network_name.clone());
+        let assets_exist = layout.exists().await;
+        let saved_offset = assets::saved_port_offset(&layout).await?;
+        let port_offset =
+            select_port_offset(request.port_offset, saved_offset, assets_exist, force_setup)?;
+
         let maybe_existing = {
             let mut managed = self.managed.lock().await;
             if let Some(existing) = managed.get(&network_name)
                 && existing.is_running().await
-                && !request.force_setup.unwrap_or(true)
+                && !force_setup
             {
+                if port_offset != existing.port_offset {
+                    return Err(anyhow!(
+                        "running network uses port offset {}; set force_setup=true to change it",
+                        existing.port_offset
+                    ));
+                }
                 return Ok(SpawnNetworkResponse {
                     network_name,
                     node_count: existing.node_count.load(Ordering::SeqCst),
+                    port_offset,
                     managed: true,
                     already_running: true,
                     forced_setup: false,
@@ -1268,9 +1304,8 @@ impl NetworkManager {
             return Err(error).with_context(|| format!("stop existing network '{network_name}'"));
         }
 
-        let jsonrpc_proxy_reservation = jsonrpc_proxy::reserve().await?;
+        let jsonrpc_proxy_reservation = jsonrpc_proxy::reserve(port_offset).await?;
 
-        let force_setup = request.force_setup.unwrap_or(true);
         let requested_nodes = request.node_count.unwrap_or(DEFAULT_NODE_COUNT);
         let users = request.users;
         let delay = request.delay.unwrap_or(DEFAULT_DELAY_SECS);
@@ -1281,9 +1316,6 @@ impl NetworkManager {
             .node_log_format
             .unwrap_or_else(|| DEFAULT_NODE_LOG_FORMAT.to_string());
         let seed: Arc<str> = Arc::from(request.seed.unwrap_or_else(|| DEFAULT_SEED.to_string()));
-
-        let layout = AssetsLayout::new(self.assets_root.clone(), network_name.clone());
-        let assets_exist = layout.exists().await;
 
         let asset_selector = assets::optional_asset_selector(
             request.asset.as_deref(),
@@ -1304,6 +1336,7 @@ impl NetworkManager {
                         protocol_version: request.protocol_version.clone(),
                         chainspec_overrides: Vec::new(),
                         node_log_format,
+                        port_offset,
                         seed: Arc::clone(&seed),
                     },
                 )
@@ -1322,6 +1355,7 @@ impl NetworkManager {
                         protocol_version: request.protocol_version.clone(),
                         chainspec_overrides: Vec::new(),
                         node_log_format,
+                        port_offset,
                         seed: Arc::clone(&seed),
                     },
                 )
@@ -1370,6 +1404,7 @@ impl NetworkManager {
 
         let managed = Arc::new(ManagedNetwork {
             layout: layout.clone(),
+            port_offset,
             state: Arc::new(Mutex::new(state)),
             node_count: AtomicU32::new(node_count),
             rust_log,
@@ -1406,6 +1441,7 @@ impl NetworkManager {
         Ok(SpawnNetworkResponse {
             network_name,
             node_count,
+            port_offset,
             managed: true,
             already_running: false,
             forced_setup: force_setup,
@@ -1415,7 +1451,7 @@ impl NetworkManager {
     async fn spawn_sse_collectors(&self, network: &Arc<ManagedNetwork>) {
         let mut tasks = Vec::new();
         for node_id in 1..=network.node_count.load(Ordering::SeqCst) {
-            let endpoint = assets::sse_endpoint(node_id);
+            let endpoint = assets::sse_endpoint(node_id, network.port_offset);
             let network = Arc::clone(network);
             let task = tokio::spawn(async move {
                 run_sse_listener(network, node_id, endpoint).await;
@@ -1485,7 +1521,8 @@ impl NetworkManager {
         if let Some(network) = managed
             && network.is_running().await
         {
-            if let Ok(Some(current_era)) = read_current_era_from_status(1).await
+            if let Ok(Some(current_era)) =
+                read_current_era_from_status(1, network.port_offset).await
                 && activation_point <= current_era
             {
                 return Err(anyhow!(
@@ -1558,6 +1595,7 @@ impl NetworkManager {
                 protocol_version: protocol_version.to_string(),
                 activation_point,
                 chainspec_overrides: Vec::new(),
+                port_offset: assets::saved_port_offset(&layout).await?,
             },
         )
         .await?;
@@ -1772,11 +1810,12 @@ impl NetworkManager {
 
     async fn raw_rpc_query(
         &self,
+        network: &ManagedNetwork,
         node_id: u32,
         method: &str,
         params: Option<Value>,
     ) -> Result<Value> {
-        let endpoint = assets::rpc_endpoint(node_id);
+        let endpoint = assets::rpc_endpoint(node_id, network.port_offset);
         let payload = match params {
             Some(params) => json!({
                 "id": 1,
@@ -1870,7 +1909,7 @@ async fn spawn_added_sse_collectors(network: &Arc<ManagedNetwork>, node_ids: &[u
     let mut tasks = Vec::new();
     for node_id in node_ids {
         let node_id = *node_id;
-        let endpoint = assets::sse_endpoint(node_id);
+        let endpoint = assets::sse_endpoint(node_id, network.port_offset);
         let network = Arc::clone(network);
         let task = tokio::spawn(async move {
             run_sse_listener(network, node_id, endpoint).await;
@@ -1925,6 +1964,7 @@ async fn handle_managed_control_request(
                     protocol_version,
                     activation_point,
                     chainspec_overrides,
+                    port_offset: network.port_offset,
                 },
             )
             .await;
@@ -1969,6 +2009,7 @@ async fn handle_managed_control_request(
                 &network.layout,
                 &AddNodesOptions {
                     count,
+                    port_offset: network.port_offset,
                     seed: Arc::clone(&network.seed),
                 },
             )
@@ -2038,8 +2079,8 @@ async fn rollback_added_nodes_after_start_error(
     }
 }
 
-async fn read_current_era_from_status(node_id: u32) -> Result<Option<u64>> {
-    let value = fetch_rest_status(node_id).await?;
+async fn read_current_era_from_status(node_id: u32, port_offset: u32) -> Result<Option<u64>> {
+    let value = fetch_rest_status(node_id, port_offset).await?;
     Ok(value
         .get("last_added_block_info")
         .and_then(|info| info.get("era_id"))
@@ -2208,6 +2249,8 @@ struct DerivedSigner {
 #[derive(Debug, Deserialize, rmcp::schemars::JsonSchema)]
 struct SpawnNetworkRequest {
     network_name: Option<String>,
+    /// Add this offset to every node and RPC proxy port (0–2900).
+    port_offset: Option<u32>,
     asset: Option<String>,
     custom_asset: Option<String>,
     protocol_version: Option<String>,
@@ -2224,6 +2267,7 @@ struct SpawnNetworkRequest {
 struct SpawnNetworkResponse {
     network_name: String,
     node_count: u32,
+    port_offset: u32,
     managed: bool,
     already_running: bool,
     forced_setup: bool,
@@ -2607,10 +2651,10 @@ fn parse_transaction_hash_input(input: &str) -> Result<TransactionHash> {
     Ok(TransactionHash::from(TransactionV1Hash::from(digest)))
 }
 
-fn mcp_rpc_client(network_name: &str, node_id: u32) -> Result<CasperClient> {
+fn mcp_rpc_client(network: &ManagedNetwork, node_id: u32) -> Result<CasperClient> {
     CasperClient::new(
-        network_name.to_string(),
-        vec![assets::rpc_endpoint(node_id)],
+        network.layout.network_name().to_string(),
+        vec![assets::rpc_endpoint(node_id, network.port_offset)],
     )
     .map_err(|err| {
         anyhow!(
@@ -2633,13 +2677,13 @@ fn extract_rpc_result(response: Value) -> Result<Value> {
 
 async fn fetch_block_result(
     manager: &NetworkManager,
-    network_name: &str,
+    network: &ManagedNetwork,
     node_id: u32,
     block_id: Option<&str>,
 ) -> Result<Value> {
     let block_id = normalize_optional_identifier(block_id);
     if block_id.is_empty() {
-        let rpc = mcp_rpc_client(network_name, node_id)?;
+        let rpc = mcp_rpc_client(network, node_id)?;
         let result = rpc.get_block().await?;
         return serde_json::to_value(result).map_err(Into::into);
     }
@@ -2647,6 +2691,7 @@ async fn fetch_block_result(
     let block_identifier = parse_block_identifier_value(&block_id)?;
     let response = manager
         .raw_rpc_query(
+            network,
             node_id,
             "chain_get_block",
             Some(json!({
@@ -2863,7 +2908,7 @@ fn normalize_optional_identifier(value: Option<&str>) -> String {
 }
 
 async fn resolve_global_state_identifier(
-    network_name: &str,
+    network: &ManagedNetwork,
     node_id: u32,
     block_id: Option<&str>,
     state_root_hash: Option<&str>,
@@ -2875,7 +2920,7 @@ async fn resolve_global_state_identifier(
         return Ok((block_id, state_root_hash));
     }
 
-    let rpc = mcp_rpc_client(network_name, node_id)?;
+    let rpc = mcp_rpc_client(network, node_id)?;
     let response = rpc.get_block().await?;
     let latest_block = response
         .block_with_signatures
@@ -2937,7 +2982,7 @@ async fn check_rest_ready(network: &Arc<ManagedNetwork>) -> Result<HashMap<u32, 
 
     let mut by_node = HashMap::new();
     for node_id in node_ids {
-        let value = fetch_rest_status(node_id).await?;
+        let value = fetch_rest_status(node_id, network.port_offset).await?;
         let probe: RestStatusProbe = serde_json::from_value(value.clone())
             .with_context(|| format!("invalid /status payload for node {}", node_id))?;
         if probe.reactor_state.as_deref() != Some("Validate") {
@@ -2957,8 +3002,8 @@ fn rest_has_block(value: &Value) -> bool {
         .is_some()
 }
 
-async fn fetch_rest_status(node_id: u32) -> Result<Value> {
-    let url = format!("{}/status", assets::rest_endpoint(node_id));
+async fn fetch_rest_status(node_id: u32, port_offset: u32) -> Result<Value> {
+    let url = format!("{}/status", assets::rest_endpoint(node_id, port_offset));
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(4))
@@ -3342,8 +3387,8 @@ async fn verify_path_hash_consistency(
     Ok(())
 }
 
-async fn fetch_chain_name(network_name: &str, node_id: u32) -> Result<String> {
-    let rpc = mcp_rpc_client(network_name, node_id)?;
+async fn fetch_chain_name(network: &ManagedNetwork, node_id: u32) -> Result<String> {
+    let rpc = mcp_rpc_client(network, node_id)?;
     rpc.get_network_name().await.map_err(Into::into)
 }
 
@@ -3601,6 +3646,35 @@ fn normalize_http_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spawn_network_port_offset_uses_saved_value_and_guards_resume() {
+        let request: SpawnNetworkRequest = serde_json::from_value(json!({
+            "network_name": "beta",
+            "port_offset": 1000
+        }))
+        .unwrap();
+        assert_eq!(request.port_offset, Some(1000));
+
+        assert_eq!(select_port_offset(None, 0, false, true).unwrap(), 0);
+        assert_eq!(
+            select_port_offset(Some(1000), 0, false, true).unwrap(),
+            1000
+        );
+        assert_eq!(select_port_offset(None, 1000, true, false).unwrap(), 1000);
+        assert_eq!(select_port_offset(None, 1000, true, true).unwrap(), 1000);
+        assert_eq!(
+            select_port_offset(Some(1500), 1000, true, true).unwrap(),
+            1500
+        );
+        assert!(
+            select_port_offset(Some(1500), 1000, true, false)
+                .unwrap_err()
+                .to_string()
+                .contains("force_setup=true")
+        );
+        assert!(select_port_offset(Some(3000), 0, false, true).is_err());
+    }
 
     #[tokio::test]
     async fn parse_derived_accounts_rows() {

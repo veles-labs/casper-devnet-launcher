@@ -42,6 +42,32 @@ const DEVNET_BASE_PORT_NETWORK: u32 = 22000;
 const DEVNET_BASE_PORT_BINARY: u32 = 28000;
 const DEVNET_DIAGNOSTICS_PROXY_PORT: u32 = 32000;
 const DEVNET_NET_PORT_OFFSET: u32 = 100;
+const PORT_OFFSET_FILE: &str = "port-offset";
+const MAX_PORT_OFFSET: u32 = 2900;
+
+pub async fn saved_port_offset(layout: &AssetsLayout) -> Result<u32> {
+    let path = layout.net_dir().join(PORT_OFFSET_FILE);
+    match tokio_fs::read_to_string(&path).await {
+        Ok(value) => {
+            let offset = value.trim().parse::<u32>()?;
+            validate_port_offset(offset)
+                .map_err(|_| anyhow!("invalid port offset in {}", path.display()))?;
+            Ok(offset)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(err) => Err(err.into()),
+    }
+}
+
+pub fn validate_port_offset(offset: u32) -> Result<()> {
+    if offset > MAX_PORT_OFFSET {
+        Err(anyhow!(
+            "--port-offset must be between 0 and {MAX_PORT_OFFSET}"
+        ))
+    } else {
+        Ok(())
+    }
+}
 
 const DEVNET_INITIAL_BALANCE_USER: u128 = 1_000_000_000_000_000_000_000_000_000_000_000_000;
 const DEVNET_INITIAL_BALANCE_VALIDATOR: u128 = 1_000_000_000_000_000_000_000_000_000_000_000_000;
@@ -420,51 +446,58 @@ pub fn file_name(path: &Path) -> Option<&OsStr> {
     path.file_name()
 }
 
-pub fn sse_endpoint(node_id: u32) -> String {
+pub fn sse_endpoint(node_id: u32, port_offset: u32) -> String {
     format!(
         "http://127.0.0.1:{}/events",
-        node_port(DEVNET_BASE_PORT_SSE, node_id)
+        node_port(DEVNET_BASE_PORT_SSE, node_id, port_offset)
     )
 }
 
-pub fn rest_endpoint(node_id: u32) -> String {
+pub fn rest_endpoint(node_id: u32, port_offset: u32) -> String {
     format!(
         "http://127.0.0.1:{}",
-        node_port(DEVNET_BASE_PORT_REST, node_id)
+        node_port(DEVNET_BASE_PORT_REST, node_id, port_offset)
     )
 }
 
-pub fn rpc_endpoint(node_id: u32) -> String {
+pub fn rpc_endpoint(node_id: u32, port_offset: u32) -> String {
     format!(
         "http://127.0.0.1:{}/rpc",
-        node_port(DEVNET_BASE_PORT_RPC, node_id)
+        node_port(DEVNET_BASE_PORT_RPC, node_id, port_offset)
     )
 }
 
-pub fn rpc_proxy_port() -> u32 {
-    DEVNET_BASE_PORT_RPC + DEVNET_NET_PORT_OFFSET
+pub fn rpc_proxy_port(port_offset: u32) -> u32 {
+    DEVNET_BASE_PORT_RPC + DEVNET_NET_PORT_OFFSET + port_offset
 }
 
-pub fn rpc_proxy_endpoint() -> String {
-    format!("http://127.0.0.1:{}/rpc", rpc_proxy_port())
+pub fn rpc_proxy_endpoint(port_offset: u32) -> String {
+    format!("http://127.0.0.1:{}/rpc", rpc_proxy_port(port_offset))
 }
 
-pub fn binary_address(node_id: u32) -> String {
-    format!("127.0.0.1:{}", node_port(DEVNET_BASE_PORT_BINARY, node_id))
+pub fn binary_address(node_id: u32, port_offset: u32) -> String {
+    format!(
+        "127.0.0.1:{}",
+        node_port(DEVNET_BASE_PORT_BINARY, node_id, port_offset)
+    )
 }
 
-pub fn network_address(node_id: u32) -> String {
-    format!("127.0.0.1:{}", node_port(DEVNET_BASE_PORT_NETWORK, node_id))
+pub fn network_address(node_id: u32, port_offset: u32) -> String {
+    format!(
+        "127.0.0.1:{}",
+        node_port(DEVNET_BASE_PORT_NETWORK, node_id, port_offset)
+    )
 }
 
-pub fn diagnostics_proxy_port() -> u32 {
-    DEVNET_DIAGNOSTICS_PROXY_PORT
+pub fn diagnostics_proxy_port(port_offset: u32) -> u32 {
+    DEVNET_DIAGNOSTICS_PROXY_PORT + port_offset
 }
 
-pub fn diagnostics_ws_endpoint(node_id: u32) -> String {
+pub fn diagnostics_ws_endpoint(node_id: u32, port_offset: u32) -> String {
     format!(
         "ws://127.0.0.1:{}/diagnostics/node-{}/",
-        DEVNET_DIAGNOSTICS_PROXY_PORT, node_id
+        diagnostics_proxy_port(port_offset),
+        node_id
     )
 }
 
@@ -540,6 +573,7 @@ pub struct SetupOptions {
     pub protocol_version: Option<String>,
     pub chainspec_overrides: Vec<String>,
     pub node_log_format: String,
+    pub port_offset: u32,
     pub seed: Arc<str>,
 }
 
@@ -557,6 +591,7 @@ pub struct StageProtocolOptions {
     pub protocol_version: String,
     pub activation_point: u64,
     pub chainspec_overrides: Vec<String>,
+    pub port_offset: u32,
 }
 
 #[derive(Debug)]
@@ -566,7 +601,13 @@ pub struct StageProtocolResult {
 
 pub struct AddNodesOptions {
     pub count: u32,
+    pub port_offset: u32,
     pub seed: Arc<str>,
+}
+
+struct AddedNodeVersions {
+    active: Version,
+    dirs: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -652,6 +693,7 @@ pub(crate) enum PendingPostGenesisHookResult {
 
 /// Create or refresh local assets for a devnet.
 pub async fn setup_local(layout: &AssetsLayout, opts: &SetupOptions) -> Result<SetupLocalResult> {
+    validate_port_offset(opts.port_offset)?;
     let genesis_nodes = opts.nodes;
     if genesis_nodes == 0 {
         return Err(anyhow!("nodes must be greater than 0"));
@@ -696,8 +738,10 @@ pub async fn setup_local(layout: &AssetsLayout, opts: &SetupOptions) -> Result<S
         &asset.node_config,
         &asset.sidecar_config,
         &opts.node_log_format,
+        opts.port_offset,
     )
     .await?;
+    tokio_fs::write(net_dir.join(PORT_OFFSET_FILE), opts.port_offset.to_string()).await?;
     ensure_network_hook_samples(layout).await?;
 
     Ok(SetupLocalResult {
@@ -742,6 +786,7 @@ pub async fn stage_protocol(
     layout: &AssetsLayout,
     opts: &StageProtocolOptions,
 ) -> Result<StageProtocolResult> {
+    validate_port_offset(opts.port_offset)?;
     let asset = resolve_asset(&opts.asset).await?;
     preflight_resolved_asset(&asset).await?;
     let protocol_version = parse_protocol_version(&opts.protocol_version)?;
@@ -827,11 +872,23 @@ pub async fn stage_protocol(
         let node_config_dest = node_config_version_dir.join("config.toml");
         copy_file(&asset.node_config, &node_config_dest).await?;
         let config_contents = tokio_fs::read_to_string(&node_config_dest).await?;
-        let bind_address = format!("0.0.0.0:{}", node_port(DEVNET_BASE_PORT_NETWORK, node_id));
-        let known = known_addresses(node_id, total_nodes);
-        let rest_address = format!("0.0.0.0:{}", node_port(DEVNET_BASE_PORT_REST, node_id));
-        let sse_address = format!("0.0.0.0:{}", node_port(DEVNET_BASE_PORT_SSE, node_id));
-        let binary_address = format!("0.0.0.0:{}", node_port(DEVNET_BASE_PORT_BINARY, node_id));
+        let bind_address = format!(
+            "0.0.0.0:{}",
+            node_port(DEVNET_BASE_PORT_NETWORK, node_id, opts.port_offset)
+        );
+        let known = known_addresses(node_id, total_nodes, opts.port_offset);
+        let rest_address = format!(
+            "0.0.0.0:{}",
+            node_port(DEVNET_BASE_PORT_REST, node_id, opts.port_offset)
+        );
+        let sse_address = format!(
+            "0.0.0.0:{}",
+            node_port(DEVNET_BASE_PORT_SSE, node_id, opts.port_offset)
+        );
+        let binary_address = format!(
+            "0.0.0.0:{}",
+            node_port(DEVNET_BASE_PORT_BINARY, node_id, opts.port_offset)
+        );
         let diagnostics_socket = diagnostics_socket_path(layout.network_name(), node_id);
         let node_log_format = node_log_format.clone();
         let updated_config = spawn_blocking_result(move || {
@@ -887,8 +944,8 @@ pub async fn stage_protocol(
         let sidecar_dest = node_config_version_dir.join("sidecar.toml");
         copy_file(&asset.sidecar_config, &sidecar_dest).await?;
         let sidecar_contents = tokio_fs::read_to_string(&sidecar_dest).await?;
-        let rpc_port = node_port(DEVNET_BASE_PORT_RPC, node_id) as i64;
-        let binary_port = node_port(DEVNET_BASE_PORT_BINARY, node_id) as i64;
+        let rpc_port = node_port(DEVNET_BASE_PORT_RPC, node_id, opts.port_offset) as i64;
+        let binary_port = node_port(DEVNET_BASE_PORT_BINARY, node_id, opts.port_offset) as i64;
         let updated_sidecar = spawn_blocking_result(move || {
             let mut sidecar_value: toml::Value = toml::from_str(&sidecar_contents)?;
             set_string(
@@ -1067,6 +1124,7 @@ pub async fn ensure_consensus_keys(layout: &AssetsLayout, seed: Arc<str>) -> Res
 
 /// Prepare filesystem assets for appending managed non-genesis nodes to a live network.
 pub async fn add_nodes(layout: &AssetsLayout, opts: &AddNodesOptions) -> Result<AddNodesResult> {
+    validate_port_offset(opts.port_offset)?;
     add_nodes_with_trusted_hash(layout, opts, None).await
 }
 
@@ -1109,13 +1167,17 @@ async fn add_nodes_with_trusted_hash(
     version_dirs.extend(
         future_protocol_version_dirs_for_node(layout, source_node_id, &active_version).await?,
     );
-    for version_fs in &version_dirs {
+    let versions = AddedNodeVersions {
+        active: active_version,
+        dirs: version_dirs,
+    };
+    for version_fs in &versions.dirs {
         ensure_version_assets(layout, source_node_id, version_fs).await?;
     }
 
     let trusted_hash = match trusted_hash_override {
         Some(trusted_hash) => trusted_hash,
-        None => trusted_hash_for_joining_node(&existing_node_ids).await?,
+        None => trusted_hash_for_joining_node(&existing_node_ids, opts.port_offset).await?,
     };
 
     for node_id in &added_node_ids {
@@ -1124,9 +1186,9 @@ async fn add_nodes_with_trusted_hash(
             source_node_id,
             *node_id,
             total_nodes,
-            &active_version,
-            &version_dirs,
+            &versions,
             &trusted_hash,
+            opts.port_offset,
         )
         .await
         {
@@ -1184,7 +1246,7 @@ async fn rollback_added_nodes_after_error(
     }
 }
 
-async fn trusted_hash_for_joining_node(node_ids: &[u32]) -> Result<String> {
+async fn trusted_hash_for_joining_node(node_ids: &[u32], port_offset: u32) -> Result<String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(StdDuration::from_secs(4))
@@ -1192,7 +1254,7 @@ async fn trusted_hash_for_joining_node(node_ids: &[u32]) -> Result<String> {
     let mut errors = Vec::new();
 
     for node_id in node_ids {
-        let url = format!("{}/status", rest_endpoint(*node_id));
+        let url = format!("{}/status", rest_endpoint(*node_id, port_offset));
         match fetch_trusted_hash(&client, &url).await {
             Ok(trusted_hash) => return Ok(trusted_hash),
             Err(err) => errors.push(format!("node-{node_id}: {err}")),
@@ -1366,16 +1428,16 @@ async fn prepare_added_node(
     source_node_id: u32,
     node_id: u32,
     total_nodes: u32,
-    active_version: &Version,
-    version_dirs: &[String],
+    versions: &AddedNodeVersions,
     trusted_hash: &str,
+    port_offset: u32,
 ) -> Result<()> {
     let node_dir = layout.node_dir(node_id);
 
     tokio_fs::create_dir_all(node_dir.join("logs")).await?;
     tokio_fs::create_dir_all(node_dir.join("storage")).await?;
 
-    for version_fs in version_dirs {
+    for version_fs in &versions.dirs {
         prepare_added_node_version(
             layout,
             source_node_id,
@@ -1383,11 +1445,12 @@ async fn prepare_added_node(
             total_nodes,
             version_fs,
             trusted_hash,
+            port_offset,
         )
         .await?;
     }
 
-    write_added_node_launcher_state(layout, node_id, active_version).await?;
+    write_added_node_launcher_state(layout, node_id, &versions.active).await?;
     Ok(())
 }
 
@@ -1435,6 +1498,7 @@ async fn prepare_added_node_version(
     total_nodes: u32,
     version_fs: &str,
     trusted_hash: &str,
+    port_offset: u32,
 ) -> Result<()> {
     let source_bin_dir = layout.node_bin_dir(source_node_id).join(version_fs);
     let source_config_dir = layout.node_config_root(source_node_id).join(version_fs);
@@ -1481,9 +1545,11 @@ async fn prepare_added_node_version(
         total_nodes,
         &dest_config_dir.join("config.toml"),
         trusted_hash,
+        port_offset,
     )
     .await?;
-    rewrite_added_sidecar_config(node_id, &dest_config_dir.join("sidecar.toml")).await?;
+    rewrite_added_sidecar_config(node_id, &dest_config_dir.join("sidecar.toml"), port_offset)
+        .await?;
     Ok(())
 }
 
@@ -1493,13 +1559,26 @@ async fn rewrite_added_node_config(
     total_nodes: u32,
     config_path: &Path,
     trusted_hash: &str,
+    port_offset: u32,
 ) -> Result<()> {
     let config_contents = tokio_fs::read_to_string(config_path).await?;
-    let bind_address = format!("0.0.0.0:{}", node_port(DEVNET_BASE_PORT_NETWORK, node_id));
-    let known = known_addresses(node_id, total_nodes);
-    let rest_address = format!("0.0.0.0:{}", node_port(DEVNET_BASE_PORT_REST, node_id));
-    let sse_address = format!("0.0.0.0:{}", node_port(DEVNET_BASE_PORT_SSE, node_id));
-    let binary_address = format!("0.0.0.0:{}", node_port(DEVNET_BASE_PORT_BINARY, node_id));
+    let bind_address = format!(
+        "0.0.0.0:{}",
+        node_port(DEVNET_BASE_PORT_NETWORK, node_id, port_offset)
+    );
+    let known = known_addresses(node_id, total_nodes, port_offset);
+    let rest_address = format!(
+        "0.0.0.0:{}",
+        node_port(DEVNET_BASE_PORT_REST, node_id, port_offset)
+    );
+    let sse_address = format!(
+        "0.0.0.0:{}",
+        node_port(DEVNET_BASE_PORT_SSE, node_id, port_offset)
+    );
+    let binary_address = format!(
+        "0.0.0.0:{}",
+        node_port(DEVNET_BASE_PORT_BINARY, node_id, port_offset)
+    );
     let diagnostics_socket = diagnostics_socket_path(layout.network_name(), node_id);
     let trusted_hash = trusted_hash.to_string();
     let updated_config = spawn_blocking_result(move || {
@@ -1555,10 +1634,14 @@ async fn rewrite_added_node_config(
     Ok(())
 }
 
-async fn rewrite_added_sidecar_config(node_id: u32, sidecar_path: &Path) -> Result<()> {
+async fn rewrite_added_sidecar_config(
+    node_id: u32,
+    sidecar_path: &Path,
+    port_offset: u32,
+) -> Result<()> {
     let sidecar_contents = tokio_fs::read_to_string(sidecar_path).await?;
-    let rpc_port = node_port(DEVNET_BASE_PORT_RPC, node_id) as i64;
-    let binary_port = node_port(DEVNET_BASE_PORT_BINARY, node_id) as i64;
+    let rpc_port = node_port(DEVNET_BASE_PORT_RPC, node_id, port_offset) as i64;
+    let binary_port = node_port(DEVNET_BASE_PORT_BINARY, node_id, port_offset) as i64;
     let updated_sidecar = spawn_blocking_result(move || {
         let mut sidecar_value: toml::Value = toml::from_str(&sidecar_contents)?;
         set_string(
@@ -2531,6 +2614,7 @@ async fn setup_node_configs(
     config_template: &Path,
     sidecar_template: &Path,
     log_format: &str,
+    port_offset: u32,
 ) -> Result<()> {
     let chainspec_path = layout.net_dir().join("chainspec/chainspec.toml");
     let accounts_path = layout.net_dir().join("chainspec/accounts.toml");
@@ -2546,11 +2630,23 @@ async fn setup_node_configs(
 
         let config_contents = tokio_fs::read_to_string(config_root.join("config.toml")).await?;
         let log_format = log_format.clone();
-        let bind_address = format!("0.0.0.0:{}", node_port(DEVNET_BASE_PORT_NETWORK, node_id));
-        let known = known_addresses(node_id, total_nodes);
-        let rest_address = format!("0.0.0.0:{}", node_port(DEVNET_BASE_PORT_REST, node_id));
-        let sse_address = format!("0.0.0.0:{}", node_port(DEVNET_BASE_PORT_SSE, node_id));
-        let binary_address = format!("0.0.0.0:{}", node_port(DEVNET_BASE_PORT_BINARY, node_id));
+        let bind_address = format!(
+            "0.0.0.0:{}",
+            node_port(DEVNET_BASE_PORT_NETWORK, node_id, port_offset)
+        );
+        let known = known_addresses(node_id, total_nodes, port_offset);
+        let rest_address = format!(
+            "0.0.0.0:{}",
+            node_port(DEVNET_BASE_PORT_REST, node_id, port_offset)
+        );
+        let sse_address = format!(
+            "0.0.0.0:{}",
+            node_port(DEVNET_BASE_PORT_SSE, node_id, port_offset)
+        );
+        let binary_address = format!(
+            "0.0.0.0:{}",
+            node_port(DEVNET_BASE_PORT_BINARY, node_id, port_offset)
+        );
 
         let diagnostics_socket = diagnostics_socket_path(layout.network_name(), node_id);
 
@@ -2618,8 +2714,8 @@ async fn setup_node_configs(
             copy_file(sidecar_template, &sidecar_path).await?;
 
             let sidecar_contents = tokio_fs::read_to_string(&sidecar_path).await?;
-            let rpc_port = node_port(DEVNET_BASE_PORT_RPC, node_id) as i64;
-            let binary_port = node_port(DEVNET_BASE_PORT_BINARY, node_id) as i64;
+            let rpc_port = node_port(DEVNET_BASE_PORT_RPC, node_id, port_offset) as i64;
+            let binary_port = node_port(DEVNET_BASE_PORT_BINARY, node_id, port_offset) as i64;
 
             let updated_sidecar = spawn_blocking_result(move || {
                 let mut sidecar_value: toml::Value = toml::from_str(&sidecar_contents)?;
@@ -2655,27 +2751,30 @@ async fn setup_node_configs(
     Ok(())
 }
 
-fn node_port(base: u32, node_id: u32) -> u32 {
-    base + DEVNET_NET_PORT_OFFSET + node_id
+fn node_port(base: u32, node_id: u32, port_offset: u32) -> u32 {
+    base + DEVNET_NET_PORT_OFFSET + node_id + port_offset
 }
 
-fn bootstrap_address(node_id: u32) -> String {
-    format!("127.0.0.1:{}", node_port(DEVNET_BASE_PORT_NETWORK, node_id))
+fn bootstrap_address(node_id: u32, port_offset: u32) -> String {
+    format!(
+        "127.0.0.1:{}",
+        node_port(DEVNET_BASE_PORT_NETWORK, node_id, port_offset)
+    )
 }
 
-fn known_addresses(node_id: u32, total_nodes: u32) -> Vec<String> {
+fn known_addresses(node_id: u32, total_nodes: u32, port_offset: u32) -> Vec<String> {
     let bootstrap_nodes = BOOTSTRAP_NODES.min(total_nodes);
     let mut addresses = Vec::new();
-    addresses.push(bootstrap_address(1));
+    addresses.push(bootstrap_address(1, port_offset));
 
     if node_id < bootstrap_nodes {
         for id in 2..=bootstrap_nodes {
-            addresses.push(bootstrap_address(id));
+            addresses.push(bootstrap_address(id, port_offset));
         }
     } else {
         let limit = node_id.min(total_nodes);
         for id in 2..=limit {
-            addresses.push(bootstrap_address(id));
+            addresses.push(bootstrap_address(id, port_offset));
         }
     }
 
@@ -4223,6 +4322,7 @@ port = 2
             protocol_version: protocol_version.to_string(),
             activation_point: 123,
             chainspec_overrides: Vec::new(),
+            port_offset: 0,
         }
     }
 
@@ -4236,6 +4336,7 @@ port = 2
             protocol_version: protocol_version.map(str::to_string),
             chainspec_overrides: Vec::new(),
             node_log_format: "json".to_string(),
+            port_offset: 0,
             seed: Arc::from("default"),
         }
     }
@@ -4256,6 +4357,7 @@ port = 2
     fn add_nodes_options(count: u32) -> AddNodesOptions {
         AddNodesOptions {
             count,
+            port_offset: 0,
             seed: Arc::from("default"),
         }
     }
@@ -4344,9 +4446,27 @@ port = 2
 
     #[test]
     fn rpc_proxy_uses_rpc_base_offset_port() {
-        assert_eq!(rpc_proxy_port(), 11100);
-        assert_eq!(rpc_proxy_endpoint(), "http://127.0.0.1:11100/rpc");
-        assert_eq!(rpc_endpoint(1), "http://127.0.0.1:11101/rpc");
+        assert_eq!(rpc_proxy_port(0), 11100);
+        assert_eq!(rpc_proxy_endpoint(0), "http://127.0.0.1:11100/rpc");
+        assert_eq!(rpc_endpoint(1, 0), "http://127.0.0.1:11101/rpc");
+        assert_eq!(rpc_proxy_port(1000), 12100);
+        assert_eq!(rpc_proxy_endpoint(1000), "http://127.0.0.1:12100/rpc");
+        assert_eq!(rpc_endpoint(1, 1000), "http://127.0.0.1:12101/rpc");
+    }
+
+    #[tokio::test]
+    async fn network_port_offset_defaults_and_validates_saved_value() {
+        let temp_dir = TempDir::new().unwrap();
+        let layout = AssetsLayout::new(temp_dir.path().to_path_buf(), "test-net".to_string());
+        assert_eq!(saved_port_offset(&layout).await.unwrap(), 0);
+
+        tokio_fs::create_dir_all(layout.net_dir()).await.unwrap();
+        let path = layout.net_dir().join(PORT_OFFSET_FILE);
+        tokio_fs::write(&path, "1000").await.unwrap();
+        assert_eq!(saved_port_offset(&layout).await.unwrap(), 1000);
+
+        tokio_fs::write(&path, "3000").await.unwrap();
+        assert!(saved_port_offset(&layout).await.is_err());
     }
 
     #[test]
@@ -4454,17 +4574,42 @@ maximum_round_length = '17 seconds'
         let env = TestDataEnv::new();
         install_test_custom_asset(&env, "dev").await.unwrap();
         let layout = AssetsLayout::new(env.root().join("networks"), "casper-dev".to_string());
+        let mut options = setup_options(AssetSelector::Custom("dev".to_string()), None);
+        options.port_offset = 1000;
 
-        let result = setup_local(
-            &layout,
-            &setup_options(AssetSelector::Custom("dev".to_string()), None),
-        )
-        .await
-        .unwrap();
+        let result = setup_local(&layout, &options).await.unwrap();
 
         assert_eq!(result.protocol_version, "1.0.0");
         assert!(is_dir(&layout.node_config_root(1).join("1_0_0")).await);
         assert_eq!(generated_chainspec_version(&layout, "1.0.0").await, "1.0.0");
+        assert_eq!(saved_port_offset(&layout).await.unwrap(), 1000);
+        let config: toml::Value = toml::from_str(
+            &tokio_fs::read_to_string(layout.node_config_root(1).join("1_0_0/config.toml"))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            config
+                .get("network")
+                .and_then(|network| network.get("bind_address"))
+                .and_then(toml::Value::as_str),
+            Some("0.0.0.0:23101")
+        );
+        let sidecar: toml::Value = toml::from_str(
+            &tokio_fs::read_to_string(layout.node_config_root(1).join("1_0_0/sidecar.toml"))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            sidecar
+                .get("rpc_server")
+                .and_then(|rpc| rpc.get("main_server"))
+                .and_then(|main| main.get("port"))
+                .and_then(toml::Value::as_integer),
+            Some(12101)
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -4581,6 +4726,7 @@ maximum_round_length = '17 seconds'
                 protocol_version: "3.0.0".to_string(),
                 activation_point: 123,
                 chainspec_overrides: Vec::new(),
+                port_offset: 1000,
             },
         )
         .await
@@ -4588,6 +4734,19 @@ maximum_round_length = '17 seconds'
 
         assert!(is_dir(&layout.node_config_root(1).join("3_0_0")).await);
         assert_eq!(generated_chainspec_version(&layout, "3.0.0").await, "3.0.0");
+        let staged_config: toml::Value = toml::from_str(
+            &tokio_fs::read_to_string(layout.node_config_root(1).join("3_0_0/config.toml"))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            staged_config
+                .get("rest_server")
+                .and_then(|rest| rest.get("address"))
+                .and_then(toml::Value::as_str),
+            Some("0.0.0.0:15101")
+        );
         assert!(
             !is_file(&pending_post_stage_protocol_hook_path(
                 &layout.hooks_dir(),
@@ -4691,9 +4850,9 @@ maximum_round_length = '17 seconds'
                 .await
                 .unwrap();
 
-        let result = add_nodes_for_test(&layout, &add_nodes_options(1))
-            .await
-            .unwrap();
+        let mut options = add_nodes_options(1);
+        options.port_offset = 1000;
+        let result = add_nodes_for_test(&layout, &options).await.unwrap();
 
         assert_eq!(result.added_node_ids, vec![2]);
         assert_eq!(result.total_nodes, 2);
@@ -4724,14 +4883,14 @@ maximum_round_length = '17 seconds'
                 .get("network")
                 .and_then(|value| value.get("bind_address"))
                 .and_then(toml::Value::as_str),
-            Some("0.0.0.0:22102")
+            Some("0.0.0.0:23102")
         );
         assert_eq!(
             config
                 .get("rest_server")
                 .and_then(|value| value.get("address"))
                 .and_then(toml::Value::as_str),
-            Some("0.0.0.0:14102")
+            Some("0.0.0.0:15102")
         );
         assert_eq!(
             config

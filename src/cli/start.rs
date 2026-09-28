@@ -57,6 +57,10 @@ pub(crate) struct StartArgs {
     #[arg(long, value_name = "PATH")]
     net_path: Option<PathBuf>,
 
+    /// Shift every node, RPC proxy, and diagnostics port for this network.
+    #[arg(long, value_name = "OFFSET")]
+    port_offset: Option<u32>,
+
     /// Versioned asset to use from the assets store (e.g. 2.1.3).
     #[arg(long)]
     asset: Option<String>,
@@ -116,6 +120,14 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
         None => assets::default_assets_root()?,
     };
     let layout = AssetsLayout::new(assets_root, args.network_name.clone());
+    let saved_offset = assets::saved_port_offset(&layout).await?;
+    let port_offset = args.port_offset.unwrap_or(saved_offset);
+    if layout.exists().await && !args.force_setup && port_offset != saved_offset {
+        return Err(anyhow!(
+            "network uses port offset {saved_offset}; use --force-setup to change it"
+        ));
+    }
+    assets::validate_port_offset(port_offset)?;
     let assets_path = shorten_home_path(&layout.net_dir().display().to_string());
     println!("assets path: {}", assets_path);
     let assets_exist = layout.exists().await;
@@ -129,16 +141,16 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
     }
 
     if args.setup_only {
-        return run_setup_only(&layout, &args).await;
+        return run_setup_only(&layout, &args, port_offset).await;
     }
 
-    let jsonrpc_proxy_reservation = jsonrpc_proxy::reserve().await?;
+    let jsonrpc_proxy_reservation = jsonrpc_proxy::reserve(port_offset).await?;
 
     let setup_result = if args.force_setup {
         assets::teardown(&layout).await?;
-        Some(assets::setup_local(&layout, &setup_options(&args)?).await?)
+        Some(assets::setup_local(&layout, &setup_options(&args, port_offset)?).await?)
     } else if !assets_exist {
-        Some(assets::setup_local(&layout, &setup_options(&args)?).await?)
+        Some(assets::setup_local(&layout, &setup_options(&args, port_offset)?).await?)
     } else {
         None
     };
@@ -152,9 +164,8 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
 
     assets::ensure_network_hook_samples(&layout).await?;
 
-    let rust_log = args.log_level.clone();
     let plan = StartPlan {
-        rust_log: rust_log.clone(),
+        rust_log: args.log_level.clone(),
         seed: Arc::clone(&args.seed),
     };
 
@@ -180,7 +191,7 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
     print_derived_accounts_summary(&layout).await;
 
     let node_ids = unique_node_ids(&started);
-    let details = format_network_details(&layout, &started).await;
+    let details = format_network_details(&layout, &started, port_offset).await;
     let health = Arc::new(Mutex::new(SseHealth::new(node_ids.clone(), details)));
     start_sse_spinner(&health).await;
     spawn_sse_listeners(
@@ -188,10 +199,11 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
         &node_ids,
         Arc::clone(&health),
         Arc::clone(&state),
+        port_offset,
     )
     .await;
-    spawn_reactor_state_pollers(&node_ids);
-    let mut diagnostics_proxy = match diagnostics_port::spawn(&layout).await {
+    spawn_reactor_state_pollers(&node_ids, port_offset);
+    let mut diagnostics_proxy = match diagnostics_port::spawn(&layout, port_offset).await {
         Ok(proxy) => Some(proxy),
         Err(err) => {
             eprintln!("warning: failed to start diagnostics proxy: {}", err);
@@ -214,8 +226,8 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
         Arc::clone(&health),
         event_tx.clone(),
         Arc::clone(&planned_exits),
-        rust_log.clone(),
-        Arc::clone(&args.seed),
+        plan,
+        port_offset,
     )
     .await
     {
@@ -294,10 +306,10 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
     Ok(())
 }
 
-async fn run_setup_only(layout: &AssetsLayout, args: &StartArgs) -> Result<()> {
+async fn run_setup_only(layout: &AssetsLayout, args: &StartArgs, port_offset: u32) -> Result<()> {
     if args.force_setup {
         assets::teardown(layout).await?;
-        assets::setup_local(layout, &setup_options(args)?).await?;
+        assets::setup_local(layout, &setup_options(args, port_offset)?).await?;
         print_derived_accounts_summary(layout).await;
         return Ok(());
     }
@@ -311,12 +323,12 @@ async fn run_setup_only(layout: &AssetsLayout, args: &StartArgs) -> Result<()> {
         return Ok(());
     }
 
-    assets::setup_local(layout, &setup_options(args)?).await?;
+    assets::setup_local(layout, &setup_options(args, port_offset)?).await?;
     print_derived_accounts_summary(layout).await;
     Ok(())
 }
 
-fn setup_options(args: &StartArgs) -> Result<SetupOptions> {
+fn setup_options(args: &StartArgs, port_offset: u32) -> Result<SetupOptions> {
     let asset =
         assets::optional_asset_selector(args.asset.as_deref(), args.custom_asset.as_deref())?;
     Ok(SetupOptions {
@@ -328,6 +340,7 @@ fn setup_options(args: &StartArgs) -> Result<SetupOptions> {
         protocol_version: args.protocol_version.clone(),
         chainspec_overrides: args.chainspec_overrides.clone(),
         node_log_format: args.node_log_format.clone(),
+        port_offset,
         seed: Arc::clone(&args.seed),
     })
 }
@@ -371,7 +384,11 @@ fn print_pids(records: &[RunningProcess]) {
     }
 }
 
-async fn format_network_details(layout: &AssetsLayout, processes: &[RunningProcess]) -> String {
+async fn format_network_details(
+    layout: &AssetsLayout,
+    processes: &[RunningProcess],
+    port_offset: u32,
+) -> String {
     let symlink_root = layout.net_dir();
     let mut node_pids: HashMap<u32, u32> = HashMap::new();
     let mut sidecar_pids: HashMap<u32, u32> = HashMap::new();
@@ -398,7 +415,10 @@ async fn format_network_details(layout: &AssetsLayout, processes: &[RunningProce
 
     let mut lines = Vec::new();
     lines.push("network details".to_string());
-    lines.push(format!("  json-rpc: {}", assets::rpc_proxy_endpoint()));
+    lines.push(format!(
+        "  json-rpc: {}",
+        assets::rpc_proxy_endpoint(port_offset)
+    ));
     for node_id in node_ids {
         let node_pid = node_pids
             .get(&node_id)
@@ -429,20 +449,29 @@ async fn format_network_details(layout: &AssetsLayout, processes: &[RunningProce
             }
         }
         lines.push("    endpoints".to_string());
-        lines.push(format!("      rest:   {}", assets::rest_endpoint(node_id)));
-        lines.push(format!("      sse:    {}", assets::sse_endpoint(node_id)));
-        lines.push(format!("      binary: {}", assets::binary_address(node_id)));
+        lines.push(format!(
+            "      rest:   {}",
+            assets::rest_endpoint(node_id, port_offset)
+        ));
+        lines.push(format!(
+            "      sse:    {}",
+            assets::sse_endpoint(node_id, port_offset)
+        ));
+        lines.push(format!(
+            "      binary: {}",
+            assets::binary_address(node_id, port_offset)
+        ));
         lines.push(format!(
             "      diagnostics: {}",
             assets::diagnostics_socket_path(layout.network_name(), node_id)
         ));
         lines.push(format!(
             "      diagnostics-ws: {}",
-            assets::diagnostics_ws_endpoint(node_id)
+            assets::diagnostics_ws_endpoint(node_id, port_offset)
         ));
         lines.push(format!(
             "      gossip: {}",
-            assets::network_address(node_id)
+            assets::network_address(node_id, port_offset)
         ));
     }
 
@@ -579,6 +608,7 @@ struct ControlServerHandle {
 
 struct ControlContext {
     layout: AssetsLayout,
+    port_offset: u32,
     state: Arc<Mutex<State>>,
     health: Arc<Mutex<SseHealth>>,
     event_tx: UnboundedSender<RunEvent>,
@@ -659,8 +689,8 @@ async fn spawn_control_server(
     health: Arc<Mutex<SseHealth>>,
     event_tx: UnboundedSender<RunEvent>,
     planned_exits: Arc<Mutex<HashSet<(String, u32)>>>,
-    rust_log: String,
-    seed: Arc<str>,
+    plan: StartPlan,
+    port_offset: u32,
 ) -> Result<ControlServerHandle> {
     let socket_path = layout.control_socket_path();
     if let Ok(metadata) = tokio_fs::symlink_metadata(&socket_path).await {
@@ -677,13 +707,14 @@ async fn spawn_control_server(
     let listener = UnixListener::bind(&socket_path)?;
     let context = Arc::new(ControlContext {
         layout,
+        port_offset,
         state,
         health,
         event_tx,
         planned_exits,
         asset_mutation_lock: Mutex::new(()),
-        default_rust_log: rust_log,
-        seed,
+        default_rust_log: plan.rust_log,
+        seed: plan.seed,
     });
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_loop = Arc::clone(&shutdown);
@@ -784,6 +815,7 @@ async fn handle_control_request(
                     protocol_version,
                     activation_point,
                     chainspec_overrides,
+                    port_offset: context.port_offset,
                 },
             )
             .await;
@@ -835,6 +867,7 @@ async fn handle_control_request(
                 &context.layout,
                 &AddNodesOptions {
                     count,
+                    port_offset: context.port_offset,
                     seed: Arc::clone(&context.seed),
                 },
             )
@@ -873,7 +906,8 @@ async fn handle_control_request(
                 .map(|proc| proc.record.id.clone())
                 .collect::<Vec<_>>();
             let started_processes = started.len() as u32;
-            let details = format_network_details(&context.layout, &started).await;
+            let details =
+                format_network_details(&context.layout, &started, context.port_offset).await;
             println!(
                 "{} added {} node(s) through control plane",
                 timestamp_prefix(),
@@ -886,10 +920,11 @@ async fn handle_control_request(
                 &added.added_node_ids,
                 Arc::clone(&context.health),
                 Arc::clone(&context.state),
+                context.port_offset,
             )
             .await;
             spawn_pid_sync_tasks_for_ids(Arc::clone(&context.state), &process_ids).await;
-            spawn_reactor_state_pollers(&added.added_node_ids);
+            spawn_reactor_state_pollers(&added.added_node_ids, context.port_offset);
             spawn_exit_watchers(started, context.event_tx.clone());
 
             ControlResponse::Ok {
@@ -1010,10 +1045,11 @@ async fn spawn_sse_listeners(
     node_ids: &[u32],
     health: Arc<Mutex<SseHealth>>,
     state: Arc<Mutex<State>>,
+    port_offset: u32,
 ) {
     for node_id in node_ids {
         let node_id = *node_id;
-        let endpoint = assets::sse_endpoint(node_id);
+        let endpoint = assets::sse_endpoint(node_id, port_offset);
         let layout = layout.clone();
         let health = Arc::clone(&health);
         let state = Arc::clone(&state);
@@ -1023,16 +1059,16 @@ async fn spawn_sse_listeners(
     }
 }
 
-fn spawn_reactor_state_pollers(node_ids: &[u32]) {
+fn spawn_reactor_state_pollers(node_ids: &[u32], port_offset: u32) {
     for node_id in node_ids {
         let node_id = *node_id;
         tokio::spawn(async move {
-            run_reactor_state_poller(node_id).await;
+            run_reactor_state_poller(node_id, port_offset).await;
         });
     }
 }
 
-async fn run_reactor_state_poller(node_id: u32) {
+async fn run_reactor_state_poller(node_id: u32, port_offset: u32) {
     let client = match reqwest::Client::builder()
         .no_proxy()
         .timeout(REACTOR_STATE_POLL_INTERVAL)
@@ -1047,7 +1083,7 @@ async fn run_reactor_state_poller(node_id: u32) {
             return;
         }
     };
-    let url = format!("{}/status", assets::rest_endpoint(node_id));
+    let url = format!("{}/status", assets::rest_endpoint(node_id, port_offset));
     let mut last_state = None;
     let mut interval = tokio::time::interval(REACTOR_STATE_POLL_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -1500,6 +1536,7 @@ mod tests {
     };
     use crate::assets::{self, CustomAssetInstallOptions};
     use crate::control::{ControlRequest, ControlResponse, ControlResult, send_request};
+    use crate::process::StartPlan;
     use crate::state::{ProcessGroup, ProcessKind, ProcessRecord, ProcessStatus, State};
     use casper_types::U512;
     use casper_types::contract_messages::MessagePayload;
@@ -1850,6 +1887,7 @@ port = 2
         let err = super::run(super::StartArgs {
             network_name: "casper-dev".to_string(),
             net_path: Some(network_root),
+            port_offset: None,
             asset: None,
             custom_asset: None,
             protocol_version: None,
@@ -1935,8 +1973,11 @@ port = 2
             health,
             event_tx,
             planned_exits,
-            "info".to_string(),
-            Arc::<str>::from(DEFAULT_SEED),
+            StartPlan {
+                rust_log: "info".to_string(),
+                seed: Arc::<str>::from(DEFAULT_SEED),
+            },
+            0,
         )
         .await
         .unwrap();
@@ -2050,8 +2091,11 @@ port = 2
             Arc::clone(&health),
             event_tx,
             planned_exits,
-            "info".to_string(),
-            Arc::<str>::from(DEFAULT_SEED),
+            StartPlan {
+                rust_log: "info".to_string(),
+                seed: Arc::<str>::from(DEFAULT_SEED),
+            },
+            0,
         )
         .await
         .unwrap();

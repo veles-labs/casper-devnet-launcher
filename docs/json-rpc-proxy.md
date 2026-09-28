@@ -1,22 +1,27 @@
 # JSON-RPC Reverse Proxy
 
 Every network launched by `casper-devnet start` or managed by
-`casper-devnet mcp` has one canonical application-facing JSON-RPC endpoint:
+`casper-devnet mcp` has one canonical application-facing JSON-RPC endpoint. By
+default it is:
 
 ```text
 http://127.0.0.1:11100/rpc
 ```
 
-The service binds to `0.0.0.0:11100`, which also makes it usable through a
-Docker port mapping. `casper-devnet network <network> port --rpc` prints this
-stable URL. Startup details show it once rather than advertising each node's
-sidecar as a primary RPC endpoint.
+By default the service binds to `0.0.0.0:11100`, which also makes it usable
+through a Docker port mapping. `casper-devnet network <network> port --rpc`
+prints this stable URL. Startup details show it once rather than advertising
+each node's sidecar as a primary RPC endpoint.
 
-The fixed port means only one managed network can run on a host at a time. The
-launcher reserves the listener before destructive setup begins. If another
-process already owns port `11100`, startup fails without rebuilding the
-network. The proxy is mandatory for a running network and shuts down with it;
-if the proxy server exits unexpectedly, the launcher stops the managed network.
+For concurrent networks, pass `--port-offset` to CLI `start` or `port_offset`
+to MCP `spawn_network` for each additional network. The offset shifts both the
+proxy and its per-node sidecars; for example, offset `1000` uses proxy port
+`12100` and node-1 port `12101`.
+The launcher saves the offset in the network directory. It reserves the
+listener before destructive setup begins. If another process already owns the
+selected proxy port, startup fails without rebuilding the network. The proxy
+is mandatory for a running network and shuts down with it; if the proxy server
+exits unexpectedly, the launcher stops the managed network.
 
 ## Request Routing
 
@@ -47,7 +52,7 @@ Per-node sidecars remain available at their internal endpoints. The RPC port
 formula is:
 
 ```text
-11000 + 100 + node_id
+11000 + 100 + node_id + port_offset
 ```
 
 For example, node 1 listens at `http://127.0.0.1:11101/rpc`. Port `11100` is the

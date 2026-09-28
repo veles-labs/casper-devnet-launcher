@@ -2,6 +2,7 @@
 
 `casper-devnet start` runs a diagnostics proxy on `127.0.0.1:32000`. The proxy
 forwards websocket or HTTP requests to each node's diagnostics Unix socket.
+With `--port-offset`, its port is `32000 + port_offset`.
 
 Node-1 endpoint:
 

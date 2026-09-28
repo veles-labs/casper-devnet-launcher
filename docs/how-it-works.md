@@ -46,9 +46,10 @@ built node or sidecar.
    `casper-dev`.
 2. If generated node assets already exist and neither `--force-setup` nor
    `--setup-only` is used, resume from the existing network directory.
-3. For a run that will start processes, reserve the canonical JSON-RPC listener
-   at `0.0.0.0:11100`. A bind failure stops startup before an existing network
-   is rebuilt. `--setup-only` does not reserve the port.
+3. Load the network's saved port offset, or use `--port-offset` for a new setup.
+   For a run that will start processes, reserve the canonical JSON-RPC listener
+   at `0.0.0.0:(11100 + port_offset)`. A bind failure stops startup before an
+   existing network is rebuilt. `--setup-only` does not reserve the port.
 4. If `--force-setup` is used, remove generated network assets while preserving
    `hooks/`.
 5. If setup is needed, call the local setup pipeline described below.
@@ -217,9 +218,13 @@ Each node's `sidecar.toml` is copied from `sidecar-config.toml`, then rewritten:
 
 The base port scheme is RPC `11000`, REST `14000`, SSE `18000`, network
 `22000`, and binary `28000`. A node's port is
-`base + 100 + node_id`, so node 1 RPC is `11000 + 100 + 1 = 11101`.
+`base + 100 + node_id + port_offset`, so node 1 RPC is
+`11000 + 100 + 1 = 11101` at the default offset. Setup saves the chosen offset
+in the network root's `port-offset` file; resume and network endpoint queries
+read that value.
 The canonical RPC proxy occupies the reserved `base + 100` address,
-`0.0.0.0:11100`, and forwards to the per-node RPC ports.
+plus the same offset, and forwards to the per-node RPC ports. The diagnostics
+proxy similarly uses `32000 + port_offset`.
 
 ## Deterministic Accounts And Private Keys
 
