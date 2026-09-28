@@ -948,31 +948,8 @@ pub async fn stage_protocol(
         let sidecar_dest = node_config_version_dir.join("sidecar.toml");
         copy_file(&asset.sidecar_config, &sidecar_dest).await?;
         let sidecar_contents = tokio_fs::read_to_string(&sidecar_dest).await?;
-        let rpc_port = node_port(DEVNET_BASE_PORT_RPC, node_id, opts.port_offset) as i64;
-        let binary_port = node_port(DEVNET_BASE_PORT_BINARY, node_id, opts.port_offset) as i64;
         let updated_sidecar = spawn_blocking_result(move || {
-            let mut sidecar_value: toml::Value = toml::from_str(&sidecar_contents)?;
-            set_string(
-                &mut sidecar_value,
-                &["rpc_server", "main_server", "ip_address"],
-                "0.0.0.0".to_string(),
-            )?;
-            set_integer(
-                &mut sidecar_value,
-                &["rpc_server", "main_server", "port"],
-                rpc_port,
-            )?;
-            set_string(
-                &mut sidecar_value,
-                &["rpc_server", "node_client", "ip_address"],
-                "0.0.0.0".to_string(),
-            )?;
-            set_integer(
-                &mut sidecar_value,
-                &["rpc_server", "node_client", "port"],
-                binary_port,
-            )?;
-            Ok(toml::to_string(&sidecar_value)?)
+            rewrite_sidecar_config_contents(&sidecar_contents, node_id, opts.port_offset)
         })
         .await?;
         tokio_fs::write(&sidecar_dest, updated_sidecar).await?;
@@ -1644,35 +1621,46 @@ async fn rewrite_added_sidecar_config(
     port_offset: u32,
 ) -> Result<()> {
     let sidecar_contents = tokio_fs::read_to_string(sidecar_path).await?;
-    let rpc_port = node_port(DEVNET_BASE_PORT_RPC, node_id, port_offset) as i64;
-    let binary_port = node_port(DEVNET_BASE_PORT_BINARY, node_id, port_offset) as i64;
     let updated_sidecar = spawn_blocking_result(move || {
-        let mut sidecar_value: toml::Value = toml::from_str(&sidecar_contents)?;
-        set_string(
-            &mut sidecar_value,
-            &["rpc_server", "main_server", "ip_address"],
-            "0.0.0.0".to_string(),
-        )?;
-        set_integer(
-            &mut sidecar_value,
-            &["rpc_server", "main_server", "port"],
-            rpc_port,
-        )?;
-        set_string(
-            &mut sidecar_value,
-            &["rpc_server", "node_client", "ip_address"],
-            "0.0.0.0".to_string(),
-        )?;
-        set_integer(
-            &mut sidecar_value,
-            &["rpc_server", "node_client", "port"],
-            binary_port,
-        )?;
-        Ok(toml::to_string(&sidecar_value)?)
+        rewrite_sidecar_config_contents(&sidecar_contents, node_id, port_offset)
     })
     .await?;
     tokio_fs::write(sidecar_path, updated_sidecar).await?;
     Ok(())
+}
+
+fn rewrite_sidecar_config_contents(
+    sidecar_contents: &str,
+    node_id: u32,
+    port_offset: u32,
+) -> Result<String> {
+    let mut sidecar_value: toml::Value = toml::from_str(sidecar_contents)?;
+    set_string(
+        &mut sidecar_value,
+        &["rpc_server", "main_server", "ip_address"],
+        "0.0.0.0".to_string(),
+    )?;
+    set_integer(
+        &mut sidecar_value,
+        &["rpc_server", "main_server", "port"],
+        node_port(DEVNET_BASE_PORT_RPC, node_id, port_offset) as i64,
+    )?;
+    set_string(
+        &mut sidecar_value,
+        &["rpc_server", "node_client", "ip_address"],
+        "0.0.0.0".to_string(),
+    )?;
+    set_integer(
+        &mut sidecar_value,
+        &["rpc_server", "node_client", "port"],
+        node_port(DEVNET_BASE_PORT_BINARY, node_id, port_offset) as i64,
+    )?;
+    set_integer(
+        &mut sidecar_value,
+        &["rpc_server", "node_client", "rest_port"],
+        node_port(DEVNET_BASE_PORT_REST, node_id, port_offset) as i64,
+    )?;
+    Ok(toml::to_string(&sidecar_value)?)
 }
 
 async fn append_added_nodes_to_derived_accounts(
@@ -2733,33 +2721,8 @@ async fn setup_node_configs(
             copy_file(sidecar_template, &sidecar_path).await?;
 
             let sidecar_contents = tokio_fs::read_to_string(&sidecar_path).await?;
-            let rpc_port = node_port(DEVNET_BASE_PORT_RPC, node_id, port_offset) as i64;
-            let binary_port = node_port(DEVNET_BASE_PORT_BINARY, node_id, port_offset) as i64;
-
             let updated_sidecar = spawn_blocking_result(move || {
-                let mut sidecar_value: toml::Value = toml::from_str(&sidecar_contents)?;
-                set_string(
-                    &mut sidecar_value,
-                    &["rpc_server", "main_server", "ip_address"],
-                    "0.0.0.0".to_string(),
-                )?;
-                set_integer(
-                    &mut sidecar_value,
-                    &["rpc_server", "main_server", "port"],
-                    rpc_port,
-                )?;
-                set_string(
-                    &mut sidecar_value,
-                    &["rpc_server", "node_client", "ip_address"],
-                    "0.0.0.0".to_string(),
-                )?;
-                set_integer(
-                    &mut sidecar_value,
-                    &["rpc_server", "node_client", "port"],
-                    binary_port,
-                )?;
-
-                Ok(toml::to_string(&sidecar_value)?)
+                rewrite_sidecar_config_contents(&sidecar_contents, node_id, port_offset)
             })
             .await?;
 

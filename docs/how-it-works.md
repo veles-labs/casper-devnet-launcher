@@ -215,6 +215,7 @@ Each node's `sidecar.toml` is copied from `sidecar-config.toml`, then rewritten:
 | `rpc_server.main_server.port` | Node RPC port, `11101` for node-1. |
 | `rpc_server.node_client.ip_address` | `0.0.0.0`. |
 | `rpc_server.node_client.port` | Node binary port, `28101` for node-1. |
+| `rpc_server.node_client.rest_port` | Paired node REST port, `14101` for node-1. |
 
 The base port scheme is RPC `11000`, REST `14000`, SSE `18000`, network
 `22000`, and binary `28000`. A node's port is
