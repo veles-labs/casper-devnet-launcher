@@ -3,8 +3,9 @@ use crate::assets::{
     self, AddNodesOptions, AssetSelector, AssetsLayout, SetupOptions, StageProtocolOptions,
 };
 use crate::control::{ControlRequest, ControlResponse, ControlResult, send_request};
-use crate::jsonrpc_proxy::{self, JsonRpcProxyHandle};
+use crate::print_output::PrintHub;
 use crate::process::{self, StartPlan};
+use crate::proxy::{self, ProxyHandle};
 use crate::state::{
     ProcessKind, ProcessStatus, STATE_FILE_NAME, State, spawn_pid_sync_tasks,
     spawn_pid_sync_tasks_for_ids,
@@ -1155,6 +1156,7 @@ struct ManagedNetwork {
     node_count: AtomicU32,
     rust_log: String,
     seed: Arc<str>,
+    prints: PrintHub,
     sse_store: Arc<SseStore>,
     last_block_hook_hash: Mutex<Option<String>>,
     shutdown: Arc<AtomicBool>,
@@ -1162,7 +1164,7 @@ struct ManagedNetwork {
     asset_mutation_lock: Mutex<()>,
     sse_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     control_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    jsonrpc_proxy: Mutex<Option<JsonRpcProxyHandle>>,
+    network_proxy: Mutex<Option<ProxyHandle>>,
 }
 
 impl ManagedNetwork {
@@ -1178,8 +1180,8 @@ impl ManagedNetwork {
         self.shutdown.store(true, Ordering::SeqCst);
         self.control_shutdown.store(true, Ordering::SeqCst);
 
-        let jsonrpc_proxy = self.jsonrpc_proxy.lock().await.take();
-        if let Some(proxy) = jsonrpc_proxy {
+        let network_proxy = self.network_proxy.lock().await.take();
+        if let Some(proxy) = network_proxy {
             proxy.shutdown().await;
         }
 
@@ -1219,7 +1221,7 @@ fn select_port_offset(
     Ok(port_offset)
 }
 
-fn spawn_jsonrpc_proxy_failure_watcher(
+fn spawn_network_proxy_failure_watcher(
     network: Arc<ManagedNetwork>,
     failure_rx: tokio::sync::oneshot::Receiver<String>,
 ) {
@@ -1233,7 +1235,7 @@ fn spawn_jsonrpc_proxy_failure_watcher(
         );
         if let Err(stop_error) = network.stop().await {
             eprintln!(
-                "warning: failed to stop managed network '{}' after JSON-RPC proxy exit: {stop_error}",
+                "warning: failed to stop managed network '{}' after network proxy exit: {stop_error}",
                 network.layout.network_name()
             );
         }
@@ -1304,7 +1306,7 @@ impl NetworkManager {
             return Err(error).with_context(|| format!("stop existing network '{network_name}'"));
         }
 
-        let jsonrpc_proxy_reservation = jsonrpc_proxy::reserve(port_offset).await?;
+        let network_proxy_reservation = proxy::reserve(port_offset).await?;
 
         let requested_nodes = request.node_count.unwrap_or(DEFAULT_NODE_COUNT);
         let users = request.users;
@@ -1392,11 +1394,13 @@ impl NetworkManager {
         let mut state = State::new(state_path).await?;
 
         let rust_log = log_level.clone();
+        let prints = PrintHub::new(true);
         process::start(
             &layout,
             &StartPlan {
                 rust_log: rust_log.clone(),
                 seed: Arc::clone(&seed),
+                prints: prints.clone(),
             },
             &mut state,
         )
@@ -1409,6 +1413,7 @@ impl NetworkManager {
             node_count: AtomicU32::new(node_count),
             rust_log,
             seed,
+            prints,
             sse_store: Arc::new(SseStore::new(DEFAULT_SSE_HISTORY_CAPACITY)),
             last_block_hook_hash: Mutex::new(None),
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -1416,16 +1421,20 @@ impl NetworkManager {
             asset_mutation_lock: Mutex::new(()),
             sse_tasks: Mutex::new(Vec::new()),
             control_task: Mutex::new(None),
-            jsonrpc_proxy: Mutex::new(None),
+            network_proxy: Mutex::new(None),
         });
         spawn_pid_sync_tasks(Arc::clone(&managed.state)).await;
-        let mut jsonrpc_proxy =
-            jsonrpc_proxy_reservation.start(Arc::clone(&managed.state), self.snoop_jsonrpc);
-        let jsonrpc_proxy_failure = jsonrpc_proxy
+        let mut network_proxy = network_proxy_reservation.start(
+            &layout,
+            Arc::clone(&managed.state),
+            managed.prints.clone(),
+            self.snoop_jsonrpc,
+        );
+        let network_proxy_failure = network_proxy
             .take_failure_receiver()
-            .expect("new JSON-RPC proxy has a failure receiver");
-        *managed.jsonrpc_proxy.lock().await = Some(jsonrpc_proxy);
-        spawn_jsonrpc_proxy_failure_watcher(Arc::clone(&managed), jsonrpc_proxy_failure);
+            .expect("new network proxy has a failure receiver");
+        *managed.network_proxy.lock().await = Some(network_proxy);
+        spawn_network_proxy_failure_watcher(Arc::clone(&managed), network_proxy_failure);
 
         self.spawn_sse_collectors(&managed).await;
         if let Err(err) = self.spawn_control_server(&managed).await {
@@ -2030,8 +2039,11 @@ async fn handle_managed_control_request(
                     &mut state,
                     &added.added_node_ids,
                     added.total_nodes,
-                    &network.rust_log,
-                    Arc::clone(&network.seed),
+                    &StartPlan {
+                        rust_log: network.rust_log.clone(),
+                        seed: Arc::clone(&network.seed),
+                        prints: network.prints.clone(),
+                    },
                 )
                 .await
             };

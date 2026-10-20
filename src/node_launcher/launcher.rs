@@ -1,5 +1,6 @@
 use crate::assets::{self, PendingPostStageProtocolHookResult};
 use crate::consensus_key_provider::{ConsensusKeyProvider, ConsensusKeyProviderConfig};
+use crate::print_output::{self, PRINT_FD_ENV, PrintHub};
 use std::{
     collections::BTreeMap,
     mem,
@@ -96,6 +97,7 @@ pub struct Launcher {
     hook_context: Option<HookContext>,
     rust_log: Option<String>,
     consensus_key_provider: Option<ConsensusKeyProviderConfig>,
+    print_output: Option<(PrintHub, u32)>,
 }
 
 impl Launcher {
@@ -128,6 +130,7 @@ impl Launcher {
             hook_context: None,
             rust_log: None,
             consensus_key_provider: None,
+            print_output: None,
         };
 
         match forced_version {
@@ -198,6 +201,10 @@ impl Launcher {
     }
 
     /// Configure one-shot inherited pipe consensus key delivery for node child processes.
+    pub(crate) fn set_print_output(&mut self, hub: PrintHub, node_id: u32) {
+        self.print_output = Some((hub, node_id));
+    }
+
     pub(crate) fn set_consensus_key_provider(&mut self, config: ConsensusKeyProviderConfig) {
         self.consensus_key_provider = Some(config);
     }
@@ -428,6 +435,7 @@ impl Launcher {
     }
 
     async fn configure_command(&self, command: &mut Command) -> Result<()> {
+        command.env_remove(PRINT_FD_ENV);
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);
         }
@@ -661,6 +669,29 @@ impl Launcher {
         mut provider: Option<ConsensusKeyProvider>,
         post_stage_version: Option<&Version>,
     ) -> Result<ExitStatus> {
+        let print_pipe = match &self.print_output {
+            Some((hub, node_id)) if print_output::supports_print_fd(command).await => hub
+                .prepare(
+                    *node_id,
+                    provider
+                        .as_ref()
+                        .map_or(3, ConsensusKeyProvider::inherited_fd_end),
+                )
+                .map(Some),
+            _ => Ok(None),
+        };
+        let print_pipe = match print_pipe {
+            Ok(pipe) => pipe,
+            Err(error) => {
+                if let Some(provider) = provider {
+                    provider.cleanup().await?;
+                }
+                return Err(error);
+            }
+        };
+        if let Some(pipe) = &print_pipe {
+            pipe.install_on_command(command);
+        }
         let command_debug = format!("{command:?}");
         if let Some(provider) = provider.as_ref() {
             provider.install_on_command(command);
@@ -681,6 +712,7 @@ impl Launcher {
                 return Err(err);
             }
         };
+        let print_task = print_pipe.map(|pipe| pipe.spawn_reader());
         if let Some(pid) = child.id() {
             self.child_pid.store(pid, Ordering::SeqCst);
         }
@@ -697,6 +729,7 @@ impl Launcher {
                     let _ = child.start_kill();
                     let _ = child.wait().await;
                     self.child_pid.store(0, Ordering::SeqCst);
+                    print_output::finish_reader(print_task).await;
                     let cleanup = match provider.take() {
                         Some(provider) => provider.cleanup().await,
                         None => Ok(()),
@@ -725,6 +758,7 @@ impl Launcher {
             ),
         };
         self.child_pid.store(0, Ordering::SeqCst);
+        print_output::finish_reader(print_task).await;
 
         let cleanup = match provider {
             Some(provider) => provider.cleanup().await,
@@ -853,6 +887,7 @@ mod tests {
             }),
             rust_log: None,
             consensus_key_provider: None,
+            print_output: None,
         }
     }
 
@@ -864,6 +899,69 @@ mod tests {
         tokio_fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn print_capture_is_optional_and_probed_again_when_a_custom_binary_changes() {
+        let temp = TempDir::new().unwrap();
+        let binary = temp.path().join("casper-node");
+        let report = temp.path().join("fd-status");
+        let stdout = temp.path().join("stdout");
+        let mut launcher = test_launcher(temp.path(), &temp.path().join("hooks"));
+        launcher.set_print_output(PrintHub::new(true), 1);
+        for (probe, captures) in [
+            ("echo '{\"print_fd\":true}'; exit 0", true),
+            ("echo '{\"print_fd\":false}'; exit 0", false),
+            (
+                "echo 'unknown argument --devnet-capabilities' >&2; exit 2",
+                false,
+            ),
+            ("echo 'malformed capability response'; exit 0", false),
+        ] {
+            let script = r#"#!/bin/sh
+set -eu
+if [ "${1:-}" = '--devnet-capabilities' ]; then
+    test "${CASPER_DEVNET_EXPERIMENTAL_PRINT_FD+x}" != x
+    @PROBE@
+fi
+if [ "${CASPER_DEVNET_EXPERIMENTAL_PRINT_FD+x}" = x ]; then
+    printf 'from contract\n' > "/dev/fd/$CASPER_DEVNET_EXPERIMENTAL_PRINT_FD"
+    printf 'captured' > "$1"
+else
+    printf 'normal stdout\n'
+    printf 'upstream' > "$1"
+fi
+"#
+            .replace("@PROBE@", probe);
+            write_executable(&binary, &script).await;
+            let mut command = Command::new(&binary);
+            command
+                .arg(&report)
+                .env(PRINT_FD_ENV, "stale-value")
+                .stdout(
+                    tokio_fs::File::create(&stdout)
+                        .await
+                        .unwrap()
+                        .into_std()
+                        .await,
+                );
+            launcher.configure_command(&mut command).await.unwrap();
+            assert!(
+                launcher
+                    .run_node_command(&mut command, None, None)
+                    .await
+                    .unwrap()
+                    .success()
+            );
+            assert_eq!(
+                tokio_fs::read_to_string(&report).await.unwrap(),
+                if captures { "captured" } else { "upstream" }
+            );
+            assert_eq!(
+                tokio_fs::read_to_string(&stdout).await.unwrap(),
+                if captures { "" } else { "normal stdout\n" }
+            );
+        }
     }
 
     async fn write_pending_post_hook(

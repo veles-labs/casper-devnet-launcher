@@ -43,7 +43,7 @@ Options:
 | --- | --- |
 | `--network-name <name>` | Network name used in paths and configs. Default: `casper-dev`. |
 | `--net-path <path>` | Override the base path for network runtime assets. |
-| `--port-offset <n>` | Add `n` to every node, RPC proxy, and diagnostics port. Range: `0`–`2900`. Defaults to the saved network offset, or `0` for a new network. |
+| `--port-offset <n>` | Add `n` to every node port and the shared proxy port. Range: `0`–`2900`. Defaults to the saved network offset, or `0` for a new network. |
 | `--asset <version>` | Versioned asset from the assets store, for example `2.1.3`. |
 | `--custom-asset <name>` | Custom asset from `assets/custom/<name>`. |
 | `--protocol-version <version>` | Protocol version to write into the generated chainspec. |
@@ -83,7 +83,8 @@ With the default offset, the canonical JSON-RPC endpoint is
 `http://127.0.0.1:11100/rpc`. Proxy logs name each method by default and expand
 error responses; `--snoop-jsonrpc` also shows params, results, and routing
 details. See
-[JSON-RPC proxy](json-rpc-proxy.md).
+[JSON-RPC proxy](json-rpc-proxy.md). Diagnostics and per-node contract-print
+WebSockets share the same port; see [diagnostics and prints](diagnostics.md).
 
 ## `casper-devnet assets`
 

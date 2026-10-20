@@ -96,6 +96,10 @@ pub(crate) struct ConsensusKeyProvider {
 }
 
 impl ConsensusKeyProvider {
+    pub(crate) fn inherited_fd_end(&self) -> RawFd {
+        INHERITED_FD_BASE + self.deliveries.len() as RawFd
+    }
+
     pub(crate) fn config_paths(&self) -> Vec<PathBuf> {
         self.deliveries
             .iter()

@@ -6,8 +6,21 @@ Semantic Versioning.
 
 ## [Unreleased]
 ### Added
+- Add live per-node contract print WebSockets at `/prints/node-N/` for CLI-
+  and MCP-managed networks. Supported nodes send `casper_print` output over
+  inherited pipes, with one text message per line and no replay. CLI runs also
+  print these lines to stdout; MCP uses stderr. Slow WebSocket consumers are
+  disconnected without blocking the node's print pipe reader.
+- Detect print-FD support through the node's `--devnet-capabilities` JSON
+  response before each invocation, including added nodes and protocol upgrades.
+  Unpatched upstream builds and older assets without the capability query
+  continue to run with their ordinary log destinations and no print capture.
 
 ### Changed
+- Share one proxy listener at `0.0.0.0:(11100 + port_offset)` for JSON-RPC,
+  diagnostics HTTP/WebSockets, and contract prints in CLI and MCP networks.
+  Diagnostics moves from port `32000 + port_offset` to the shared port;
+  Docker needs only that shared port published for these proxy services.
 
 ### Deprecated
 

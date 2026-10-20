@@ -85,3 +85,29 @@ Casper devnet launcher in Rust. It is heavily influenced by the NCTL workflow bu
   needed; summarize the relevant user-facing changes first, then distill them into
   `CHANGELOG.md` entries under `[Unreleased]`.
 - Changelog maintenance: follow Keep a Changelog + SemVer; keep the standard section headings; when cutting a release, move entries from `[Unreleased]` into a new tagged section with the release date based on the latest git tag; update compare links for `[Unreleased]` and the new version.
+
+## Git Commit Authorization
+
+- Do not create, amend, reword, squash, fix up, rebase, tag, or push commits
+  unless the user explicitly requests that Git operation.
+- A request to implement, modify, test, or review code does not authorize a
+  commit. When commit authorization is absent, leave the changes uncommitted
+  and report the working-tree state.
+- Scope an authorized commit to the changes the user requested. Preserve and
+  leave unstaged unrelated work already present in the working tree.
+
+## Commit Messages
+
+Use these commit-message rules:
+
+- Start with a capitalized imperative summary. Aim for roughly 50 characters;
+  treat that as a target rather than a hard limit.
+- Do not end the summary with a period. Write it so that it completes: “If
+  applied, this commit will …”
+- When a body is useful, separate it from the summary with a blank line.
+- Wrap body text at about 72 characters. Use separate paragraphs for separate
+  ideas.
+- Explain the change and its motivation. Put details that do not fit in the
+  concise summary in the body.
+- Bullets are acceptable. Separate them clearly and use a hanging indent when
+  a bullet wraps.

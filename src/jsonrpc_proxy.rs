@@ -1,6 +1,5 @@
 use crate::assets;
 use crate::state::{ProcessKind, ProcessStatus, State as ProcessState};
-use anyhow::{Context, Result};
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Request, State};
@@ -14,21 +13,16 @@ use nix::unistd::Pid;
 use rand::prelude::IndexedRandom;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
-use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tokio::net::TcpListener;
-use tokio::sync::{Mutex, oneshot};
-use tokio::task::JoinHandle;
+use tokio::sync::Mutex;
 
 type UpstreamResolver = Arc<dyn Fn(u32) -> String + Send + Sync>;
 type NodeSelector = Arc<dyn Fn(&[u32]) -> Option<u32> + Send + Sync>;
 type LogSink = Arc<dyn Fn(String) + Send + Sync>;
-
-const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 struct ProxyState {
@@ -39,61 +33,6 @@ struct ProxyState {
     upstream_resolver: UpstreamResolver,
     node_selector: NodeSelector,
     log_sink: LogSink,
-}
-
-pub(crate) struct JsonRpcProxyReservation {
-    listener: TcpListener,
-    http: reqwest::Client,
-    port_offset: u32,
-}
-
-#[derive(Debug)]
-pub(crate) struct JsonRpcProxyHandle {
-    shutdown_tx: Option<oneshot::Sender<()>>,
-    server_task: Option<JoinHandle<()>>,
-    intentional_shutdown: Arc<AtomicBool>,
-    failure_rx: Option<oneshot::Receiver<String>>,
-}
-
-impl JsonRpcProxyReservation {
-    pub(crate) fn start(
-        self,
-        processes: Arc<Mutex<ProcessState>>,
-        snoop_jsonrpc: bool,
-    ) -> JsonRpcProxyHandle {
-        let config = ProxyConfig::production(snoop_jsonrpc, self.port_offset);
-        start_with_config(self.listener, self.http, processes, config)
-    }
-}
-
-impl JsonRpcProxyHandle {
-    pub(crate) fn take_failure_receiver(&mut self) -> Option<oneshot::Receiver<String>> {
-        self.failure_rx.take()
-    }
-
-    pub(crate) async fn shutdown(mut self) {
-        self.intentional_shutdown.store(true, Ordering::SeqCst);
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
-        if let Some(mut task) = self.server_task.take()
-            && tokio::time::timeout(SHUTDOWN_GRACE_PERIOD, &mut task)
-                .await
-                .is_err()
-        {
-            task.abort();
-            let _ = task.await;
-        }
-    }
-}
-
-impl Drop for JsonRpcProxyHandle {
-    fn drop(&mut self) {
-        self.intentional_shutdown.store(true, Ordering::SeqCst);
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
-    }
 }
 
 struct ProxyConfig {
@@ -114,38 +53,24 @@ impl ProxyConfig {
     }
 }
 
-pub(crate) async fn reserve(port_offset: u32) -> Result<JsonRpcProxyReservation> {
-    let address = SocketAddr::from((
-        Ipv4Addr::UNSPECIFIED,
-        assets::rpc_proxy_port(port_offset) as u16,
-    ));
-    reserve_at(address, port_offset).await
-}
-
-async fn reserve_at(address: SocketAddr, port_offset: u32) -> Result<JsonRpcProxyReservation> {
-    let listener = TcpListener::bind(address)
-        .await
-        .with_context(|| format!("bind JSON-RPC proxy to {address}"))?;
-    let http = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .pool_max_idle_per_host(0)
-        .build()
-        .context("build JSON-RPC proxy HTTP client")?;
-    Ok(JsonRpcProxyReservation {
-        listener,
+pub(crate) fn router(
+    http: reqwest::Client,
+    processes: Arc<Mutex<ProcessState>>,
+    snoop_jsonrpc: bool,
+    port_offset: u32,
+) -> Router {
+    router_with_config(
         http,
-        port_offset,
-    })
+        processes,
+        ProxyConfig::production(snoop_jsonrpc, port_offset),
+    )
 }
 
-fn start_with_config(
-    listener: TcpListener,
+fn router_with_config(
     http: reqwest::Client,
     processes: Arc<Mutex<ProcessState>>,
     config: ProxyConfig,
-) -> JsonRpcProxyHandle {
+) -> Router {
     let state = ProxyState {
         processes,
         http,
@@ -155,34 +80,10 @@ fn start_with_config(
         node_selector: config.node_selector,
         log_sink: config.log_sink,
     };
-    let app = Router::new()
+    Router::new()
         .route("/rpc", any(proxy_handler))
         .route("/rpc/", any(proxy_handler))
-        .with_state(state);
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let (failure_tx, failure_rx) = oneshot::channel();
-    let intentional_shutdown = Arc::new(AtomicBool::new(false));
-    let intentional_shutdown_for_task = Arc::clone(&intentional_shutdown);
-    let server = axum::serve(listener, app).with_graceful_shutdown(async {
-        let _ = shutdown_rx.await;
-    });
-    let server_task = tokio::spawn(async move {
-        let result = server.await;
-        if !intentional_shutdown_for_task.load(Ordering::SeqCst) {
-            let message = match result {
-                Ok(()) => "JSON-RPC proxy stopped unexpectedly".to_string(),
-                Err(error) => format!("JSON-RPC proxy exited: {error}"),
-            };
-            let _ = failure_tx.send(message);
-        }
-    });
-
-    JsonRpcProxyHandle {
-        shutdown_tx: Some(shutdown_tx),
-        server_task: Some(server_task),
-        intentional_shutdown,
-        failure_rx: Some(failure_rx),
-    }
+        .with_state(state)
 }
 
 async fn proxy_handler(State(state): State<ProxyState>, request: Request) -> Response {
@@ -824,9 +725,15 @@ fn encode_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::{self, ProxyHandle};
     use crate::state::{ProcessGroup, ProcessRecord};
+    use std::net::{Ipv4Addr, SocketAddr};
     use std::path::Path;
     use std::sync::Mutex as StdMutex;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+    use tokio::sync::{oneshot, watch};
+    use tokio::task::JoinHandle;
 
     #[derive(Debug)]
     struct CapturedRequest {
@@ -944,11 +851,11 @@ mod tests {
         processes: Arc<Mutex<ProcessState>>,
         upstream: String,
         snoop_jsonrpc: bool,
-    ) -> (SocketAddr, JsonRpcProxyHandle, Arc<StdMutex<Vec<String>>>) {
-        let reservation = reserve_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), 0)
+    ) -> (SocketAddr, ProxyHandle, Arc<StdMutex<Vec<String>>>) {
+        let reservation = proxy::reserve_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), 0)
             .await
             .unwrap();
-        let address = reservation.listener.local_addr().unwrap();
+        let address = reservation.local_addr().unwrap();
         let logs = Arc::new(StdMutex::new(Vec::new()));
         let log_sink = {
             let logs = Arc::clone(&logs);
@@ -960,7 +867,10 @@ mod tests {
             node_selector: Arc::new(|candidates| candidates.first().copied()),
             log_sink,
         };
-        let handle = start_with_config(reservation.listener, reservation.http, processes, config);
+        let (listener, http) = reservation.into_parts();
+        let app = router_with_config(http, processes, config);
+        let (shutdown, _) = watch::channel(false);
+        let handle = proxy::serve(listener, app, shutdown);
         (address, handle, logs)
     }
 
@@ -985,15 +895,15 @@ mod tests {
 
     #[tokio::test]
     async fn reservation_rejects_conflicts_before_server_start() {
-        let first = reserve_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), 0)
+        let first = proxy::reserve_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), 0)
             .await
             .unwrap();
-        let address = first.listener.local_addr().unwrap();
+        let address = first.local_addr().unwrap();
 
-        assert!(reserve_at(address, 0).await.is_err());
+        assert!(proxy::reserve_at(address, 0).await.is_err());
 
         drop(first);
-        let rebound = reserve_at(address, 0).await.unwrap();
+        let rebound = proxy::reserve_at(address, 0).await.unwrap();
         drop(rebound);
     }
 
@@ -1005,7 +915,7 @@ mod tests {
             spawn_test_proxy(processes, "http://127.0.0.1:1/rpc".to_string(), false).await;
         let failure = proxy.take_failure_receiver().unwrap();
 
-        drop(proxy.shutdown_tx.take());
+        proxy.shutdown.send_replace(true);
         let error = tokio::time::timeout(Duration::from_secs(1), failure)
             .await
             .unwrap()
@@ -1346,10 +1256,10 @@ mod tests {
         ));
         let processes = Arc::new(Mutex::new(state));
         let resolver_calls = Arc::new(AtomicU64::new(0));
-        let reservation = reserve_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), 0)
+        let reservation = proxy::reserve_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), 0)
             .await
             .unwrap();
-        let proxy_address = reservation.listener.local_addr().unwrap();
+        let proxy_address = reservation.local_addr().unwrap();
         let resolver = {
             let resolver_calls = Arc::clone(&resolver_calls);
             Arc::new(move |_| {
@@ -1363,7 +1273,10 @@ mod tests {
             node_selector: Arc::new(|candidates| candidates.first().copied()),
             log_sink: Arc::new(|_| {}),
         };
-        let proxy = start_with_config(reservation.listener, reservation.http, processes, config);
+        let (listener, http) = reservation.into_parts();
+        let app = router_with_config(http, processes, config);
+        let (shutdown, _) = watch::channel(false);
+        let proxy = proxy::serve(listener, app, shutdown);
 
         let response = reqwest::Client::builder()
             .no_proxy()

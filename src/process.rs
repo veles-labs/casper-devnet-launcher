@@ -1,6 +1,7 @@
 use crate::assets::{AssetsLayout, BOOTSTRAP_NODES};
 use crate::consensus_key_provider::ConsensusKeyProviderConfig;
 use crate::node_launcher::Launcher;
+use crate::print_output::PrintHub;
 use crate::state::{ProcessGroup, ProcessKind, ProcessRecord, ProcessStatus, State};
 use anyhow::{Result, anyhow};
 use nix::errno::Errno;
@@ -35,6 +36,7 @@ pub enum ProcessHandle {
 pub struct StartPlan {
     pub rust_log: String,
     pub seed: Arc<str>,
+    pub(crate) prints: PrintHub,
 }
 
 /// Start all nodes (and sidecars if available), updating state on success.
@@ -58,15 +60,7 @@ pub async fn start(
             let err = anyhow!("node {} exceeds total nodes {}", node_id, total_nodes);
             return Err(cleanup_started_processes(err, started).await);
         }
-        match start_node(
-            layout,
-            node_id,
-            total_nodes,
-            &plan.rust_log,
-            Arc::clone(&plan.seed),
-        )
-        .await
-        {
+        match start_node(layout, node_id, total_nodes, plan).await {
             Ok(mut records) => started.append(&mut records),
             Err(err) => return Err(cleanup_started_processes(err, started).await),
         }
@@ -337,8 +331,7 @@ pub async fn start_added_nodes(
     state: &mut State,
     node_ids: &[u32],
     total_nodes: u32,
-    rust_log: &str,
-    seed: Arc<str>,
+    plan: &StartPlan,
 ) -> Result<Vec<RunningProcess>> {
     let mut started = Vec::new();
 
@@ -350,7 +343,7 @@ pub async fn start_added_nodes(
             return Err(cleanup_started_processes(err, started).await);
         }
 
-        match start_node(layout, *node_id, total_nodes, rust_log, Arc::clone(&seed)).await {
+        match start_node(layout, *node_id, total_nodes, plan).await {
             Ok(mut records) => started.append(&mut records),
             Err(err) => return Err(cleanup_started_processes(err, started).await),
         }
@@ -387,15 +380,14 @@ async fn start_node(
     layout: &AssetsLayout,
     node_id: u32,
     total_nodes: u32,
-    rust_log: &str,
-    seed: Arc<str>,
+    plan: &StartPlan,
 ) -> Result<Vec<RunningProcess>> {
     let mut records = Vec::new();
 
-    let node_record = spawn_node(layout, node_id, total_nodes, rust_log, seed).await?;
+    let node_record = spawn_node(layout, node_id, total_nodes, plan).await?;
     records.push(node_record);
 
-    match spawn_sidecar(layout, node_id, total_nodes, rust_log).await {
+    match spawn_sidecar(layout, node_id, total_nodes, &plan.rust_log).await {
         Ok(Some(sidecar_record)) => records.push(sidecar_record),
         Ok(None) => {}
         Err(err) => return Err(cleanup_started_processes(err, records).await),
@@ -409,8 +401,7 @@ async fn spawn_node(
     layout: &AssetsLayout,
     node_id: u32,
     total_nodes: u32,
-    rust_log: &str,
-    seed: Arc<str>,
+    plan: &StartPlan,
 ) -> Result<RunningProcess> {
     let node_dir = layout.node_dir(node_id);
 
@@ -434,9 +425,12 @@ async fn spawn_node(
     launcher.set_log_paths(stdout_path.clone(), stderr_path.clone());
     launcher.set_cwd(node_dir.clone());
     launcher.set_hook_context(layout.net_dir(), layout.hooks_dir());
-    launcher.set_rust_log(rust_log.to_string());
+    launcher.set_rust_log(plan.rust_log.clone());
+    launcher.set_print_output(plan.prints.clone(), node_id);
     launcher.set_consensus_key_provider(ConsensusKeyProviderConfig::for_layout(
-        layout, node_id, seed,
+        layout,
+        node_id,
+        Arc::clone(&plan.seed),
     ));
 
     let mut env = BTreeMap::new();

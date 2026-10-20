@@ -23,7 +23,7 @@ Links: [Crates.io](https://crates.io/crates/casper-devnet),
 | [JSON-RPC proxy](docs/json-rpc-proxy.md) | Canonical RPC endpoint, request routing, and snoop logs. |
 | [MCP workflow](docs/mcp.md) | Running the MCP server and constructing transactions. |
 | [Hooks and upgrades](docs/hooks-and-upgrades.md) | Network hooks, protocol staging, and live/offline upgrades. |
-| [Diagnostics proxy](docs/diagnostics.md) | Websocket and HTTP access to node diagnostics sockets. |
+| [Diagnostics and prints](docs/diagnostics.md) | Diagnostics access and live per-node contract-print WebSockets. |
 
 ## Quick Start
 
@@ -46,7 +46,8 @@ Applications can use the stable JSON-RPC endpoint
 selected running sidecar. Its default human-readable log names each RPC method
 and expands errors; `--snoop-jsonrpc` also shows params and results. See
 [JSON-RPC proxy](docs/json-rpc-proxy.md) for routing, failure, and logging
-details.
+details. Diagnostics and per-node contract-print WebSockets use the same port;
+see [diagnostics and prints](docs/diagnostics.md).
 
 ## Why This Exists
 
@@ -76,7 +77,7 @@ Run a devnet and persist assets plus network state in a local volume:
 
 ```bash
 docker run --rm -it \
-  -p 11100:11100 -p 14101:14101 -p 18101:18101 -p 22101:22101 -p 28101:28101 -p 32000:32000 \
+  -p 11100:11100 -p 14101:14101 -p 18101:18101 -p 22101:22101 -p 28101:28101 \
   -v "$(pwd)/casper-devnet-data:/opt/casper-devnet-data" \
   ghcr.io/veles-labs/casper-devnet
 ```
@@ -87,17 +88,17 @@ Use a custom data directory by overriding `XDG_DATA_HOME`:
 docker run --rm -it \
   -e XDG_DATA_HOME=/data \
   -v "$(pwd)/casper-devnet-data:/data" \
-  -p 11100:11100 -p 14101:14101 -p 18101:18101 -p 22101:22101 -p 28101:28101 -p 32000:32000 \
+  -p 11100:11100 -p 14101:14101 -p 18101:18101 -p 22101:22101 -p 28101:28101 \
   ghcr.io/veles-labs/casper-devnet
 ```
 
-The exposed ports map to the canonical JSON-RPC proxy (`11100`), node-1 REST
-(`14101`), SSE (`18101`), network gossip (`22101`), binary protocol (`28101`),
-and diagnostics websocket proxy (`32000`). The RPC proxy binds to
+The exposed ports map to the shared RPC, diagnostics, and contract-print proxy
+(`11100`), node-1 REST (`14101`), SSE (`18101`), network gossip (`22101`), and
+binary protocol (`28101`). The shared proxy binds to
 `0.0.0.0:11100` inside the container and is available on the host at
 `http://127.0.0.1:11100/rpc`. See
 [JSON-RPC proxy](docs/json-rpc-proxy.md) and
-[Diagnostics proxy](docs/diagnostics.md) for details.
+[Diagnostics and prints](docs/diagnostics.md) for details.
 
 ## Common Workflows
 
@@ -211,7 +212,7 @@ casper-devnet network casper-dev stage-protocol \
 
 Hook lifecycle and upgrade behavior are documented in
 [Hooks and upgrades](docs/hooks-and-upgrades.md). Diagnostics websocket and HTTP
-proxy examples are documented in [Diagnostics proxy](docs/diagnostics.md).
+proxy examples are documented in [Diagnostics and prints](docs/diagnostics.md).
 
 ## Assets And Security
 

@@ -3,9 +3,9 @@ use crate::assets::{
 };
 use crate::cli::common::{DEFAULT_SEED, is_file, shorten_home_path};
 use crate::control::{ControlRequest, ControlResponse, ControlResult};
-use crate::diagnostics_port;
-use crate::jsonrpc_proxy;
+use crate::print_output::PrintHub;
 use crate::process::{self, ProcessHandle, RunningProcess, StartPlan};
+use crate::proxy;
 use crate::state::{
     ProcessKind, ProcessRecord, ProcessStatus, STATE_FILE_NAME, State, spawn_pid_sync_tasks,
     spawn_pid_sync_tasks_for_ids,
@@ -57,7 +57,7 @@ pub(crate) struct StartArgs {
     #[arg(long, value_name = "PATH")]
     net_path: Option<PathBuf>,
 
-    /// Shift every node, RPC proxy, and diagnostics port for this network.
+    /// Shift every node port and the shared proxy port for this network.
     #[arg(long, value_name = "OFFSET")]
     port_offset: Option<u32>,
 
@@ -144,7 +144,7 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
         return run_setup_only(&layout, &args, port_offset).await;
     }
 
-    let jsonrpc_proxy_reservation = jsonrpc_proxy::reserve(port_offset).await?;
+    let network_proxy_reservation = proxy::reserve(port_offset).await?;
 
     let setup_result = if args.force_setup {
         assets::teardown(&layout).await?;
@@ -167,6 +167,7 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
     let plan = StartPlan {
         rust_log: args.log_level.clone(),
         seed: Arc::clone(&args.seed),
+        prints: PrintHub::new(false),
     };
 
     let state_path = layout.net_dir().join(STATE_FILE_NAME);
@@ -183,8 +184,12 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
         process::start(&layout, &plan, &mut state).await?
     };
     spawn_pid_sync_tasks(Arc::clone(&state)).await;
-    let mut jsonrpc_proxy =
-        Some(jsonrpc_proxy_reservation.start(Arc::clone(&state), args.snoop_jsonrpc));
+    let mut network_proxy = Some(network_proxy_reservation.start(
+        &layout,
+        Arc::clone(&state),
+        plan.prints.clone(),
+        args.snoop_jsonrpc,
+    ));
 
     print_pids(&started);
     print_start_banner(&layout, &started).await;
@@ -203,20 +208,12 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
     )
     .await;
     spawn_reactor_state_pollers(&node_ids, port_offset);
-    let mut diagnostics_proxy = match diagnostics_port::spawn(&layout, port_offset).await {
-        Ok(proxy) => Some(proxy),
-        Err(err) => {
-            eprintln!("warning: failed to start diagnostics proxy: {}", err);
-            None
-        }
-    };
-
     let (event_tx, mut event_rx) = unbounded_channel();
-    let jsonrpc_proxy_failure = jsonrpc_proxy
+    let network_proxy_failure = network_proxy
         .as_mut()
         .and_then(|proxy| proxy.take_failure_receiver())
-        .expect("new JSON-RPC proxy has a failure receiver");
-    spawn_jsonrpc_proxy_failure_watcher(jsonrpc_proxy_failure, event_tx.clone());
+        .expect("new network proxy has a failure receiver");
+    spawn_network_proxy_failure_watcher(network_proxy_failure, event_tx.clone());
     spawn_ctrlc_listener(event_tx.clone());
     spawn_exit_watchers(started, event_tx.clone());
     let planned_exits = Arc::new(Mutex::new(HashSet::<(String, u32)>::new()));
@@ -245,11 +242,8 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
     while let Some(event) = event_rx.recv().await {
         match event {
             RunEvent::CtrlC => {
-                if let Some(proxy) = jsonrpc_proxy.take() {
+                if let Some(proxy) = network_proxy.take() {
                     proxy.shutdown().await;
-                }
-                if let Some(proxy) = diagnostics_proxy.take() {
-                    proxy.shutdown();
                 }
                 if let Some(server) = control_server.take() {
                     server.shutdown().await;
@@ -258,12 +252,9 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
                 process::stop(&mut state).await?;
                 break;
             }
-            RunEvent::JsonRpcProxyExit { error } => {
-                if let Some(proxy) = jsonrpc_proxy.take() {
+            RunEvent::ProxyExit { error } => {
+                if let Some(proxy) = network_proxy.take() {
                     proxy.shutdown().await;
-                }
-                if let Some(proxy) = diagnostics_proxy.take() {
-                    proxy.shutdown();
                 }
                 if let Some(server) = control_server.take() {
                     server.shutdown().await;
@@ -285,11 +276,8 @@ pub(crate) async fn run(args: StartArgs) -> Result<()> {
                 if is_planned_process_exit(&planned_exits, &id, pid).await {
                     continue;
                 }
-                if let Some(proxy) = jsonrpc_proxy.take() {
+                if let Some(proxy) = network_proxy.take() {
                     proxy.shutdown().await;
-                }
-                if let Some(proxy) = diagnostics_proxy.take() {
-                    proxy.shutdown();
                 }
                 if let Some(server) = control_server.take() {
                     server.shutdown().await;
@@ -470,6 +458,10 @@ async fn format_network_details(
             assets::diagnostics_ws_endpoint(node_id, port_offset)
         ));
         lines.push(format!(
+            "      prints-ws: {}",
+            assets::prints_ws_endpoint(node_id, port_offset)
+        ));
+        lines.push(format!(
             "      gossip: {}",
             assets::network_address(node_id, port_offset)
         ));
@@ -590,7 +582,7 @@ fn unique_node_ids(processes: &[RunningProcess]) -> Vec<u32> {
 
 enum RunEvent {
     CtrlC,
-    JsonRpcProxyExit {
+    ProxyExit {
         error: String,
     },
     ProcessExit {
@@ -614,8 +606,7 @@ struct ControlContext {
     event_tx: UnboundedSender<RunEvent>,
     planned_exits: Arc<Mutex<HashSet<(String, u32)>>>,
     asset_mutation_lock: Mutex<()>,
-    default_rust_log: String,
-    seed: Arc<str>,
+    plan: StartPlan,
 }
 
 impl ControlServerHandle {
@@ -633,13 +624,13 @@ fn spawn_ctrlc_listener(tx: UnboundedSender<RunEvent>) {
     });
 }
 
-fn spawn_jsonrpc_proxy_failure_watcher(
+fn spawn_network_proxy_failure_watcher(
     failure_rx: tokio::sync::oneshot::Receiver<String>,
     tx: UnboundedSender<RunEvent>,
 ) {
     tokio::spawn(async move {
         if let Ok(error) = failure_rx.await {
-            let _ = tx.send(RunEvent::JsonRpcProxyExit { error });
+            let _ = tx.send(RunEvent::ProxyExit { error });
         }
     });
 }
@@ -713,8 +704,7 @@ async fn spawn_control_server(
         event_tx,
         planned_exits,
         asset_mutation_lock: Mutex::new(()),
-        default_rust_log: plan.rust_log,
-        seed: plan.seed,
+        plan,
     });
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_loop = Arc::clone(&shutdown);
@@ -837,7 +827,7 @@ async fn handle_control_request(
                     planned_exits.extend(planned);
                 }
 
-                let rust_log = rust_log.unwrap_or_else(|| context.default_rust_log.clone());
+                let rust_log = rust_log.unwrap_or_else(|| context.plan.rust_log.clone());
                 match process::restart_sidecars(&context.layout, &mut state, &rust_log).await {
                     Ok(restarted) => {
                         for proc in &restarted {
@@ -868,7 +858,7 @@ async fn handle_control_request(
                 &AddNodesOptions {
                     count,
                     port_offset: context.port_offset,
-                    seed: Arc::clone(&context.seed),
+                    seed: Arc::clone(&context.plan.seed),
                 },
             )
             .await
@@ -888,8 +878,7 @@ async fn handle_control_request(
                     &mut state,
                     &added.added_node_ids,
                     added.total_nodes,
-                    &context.default_rust_log,
-                    Arc::clone(&context.seed),
+                    &context.plan,
                 )
                 .await
             };
@@ -1976,6 +1965,7 @@ port = 2
             StartPlan {
                 rust_log: "info".to_string(),
                 seed: Arc::<str>::from(DEFAULT_SEED),
+                prints: crate::print_output::PrintHub::new(true),
             },
             0,
         )
@@ -2094,6 +2084,7 @@ port = 2
             StartPlan {
                 rust_log: "info".to_string(),
                 seed: Arc::<str>::from(DEFAULT_SEED),
+                prints: crate::print_output::PrintHub::new(true),
             },
             0,
         )

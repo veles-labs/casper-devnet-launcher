@@ -6,7 +6,9 @@ mod diagnostics_port;
 mod jsonrpc_proxy;
 pub mod mcp;
 mod node_launcher;
+mod print_output;
 pub mod process;
+mod proxy;
 pub mod state;
 
 pub async fn run() -> anyhow::Result<()> {

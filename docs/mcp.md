@@ -28,7 +28,11 @@ The proxy's human-readable logs go to stderr, including when MCP uses stdio,
 so they do not corrupt the MCP transport. The default log names methods and
 expands errors; use `--snoop-jsonrpc` to also show params, results, and routing
 details. See
-[JSON-RPC proxy](json-rpc-proxy.md).
+[JSON-RPC proxy](json-rpc-proxy.md). The same listener exposes diagnostics
+and, for node binaries supporting print capture, live `/prints/node-N/`
+WebSockets. Contract print
+lines also go to stderr. See [diagnostics and prints](diagnostics.md) for
+subscription timing and reconnect behavior.
 
 MCP tools require `network_name`. Node-scoped tools also require `node_id`.
 Node-scoped RPC and transaction tools continue to call that node's sidecar

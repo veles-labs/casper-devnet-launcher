@@ -43,6 +43,7 @@ COPY --from=builder /opt/casper-devnet-data /opt/casper-devnet-data
 
 VOLUME ["/opt/casper-devnet-data"]
 
+# Shared RPC, diagnostics and contract-print proxy, followed by node-1 services.
 EXPOSE 11100 14101 18101 22101 28101
 
 CMD ["casper-devnet", "start"]

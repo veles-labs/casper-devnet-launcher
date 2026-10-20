@@ -11,7 +11,7 @@ it cheap for people and AI agents to find the right source of truth.
 | [json-rpc-proxy.md](json-rpc-proxy.md) | You need the canonical RPC endpoint, routing behavior, or snoop log details. | JSON-RPC reverse proxy behavior and operational contract. |
 | [mcp.md](mcp.md) | You need MCP server workflow, client setup, or transaction argument rules. | MCP behavior and MCP-specific examples. |
 | [hooks-and-upgrades.md](hooks-and-upgrades.md) | You need protocol staging, hook timing, or upgrade behavior. | Hook lifecycle and upgrade operations. |
-| [diagnostics.md](diagnostics.md) | You need diagnostics websocket or HTTP proxy usage. | Diagnostics proxy behavior and examples. |
+| [diagnostics.md](diagnostics.md) | You need diagnostics HTTP/WebSocket access or per-node contract prints. | Shared proxy endpoints, print framing, and client examples. |
 
 ## Agent Ingestion Guide
 

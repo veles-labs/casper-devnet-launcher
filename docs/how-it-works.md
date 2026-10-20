@@ -47,7 +47,7 @@ built node or sidecar.
 2. If generated node assets already exist and neither `--force-setup` nor
    `--setup-only` is used, resume from the existing network directory.
 3. Load the network's saved port offset, or use `--port-offset` for a new setup.
-   For a run that will start processes, reserve the canonical JSON-RPC listener
+   For a run that will start processes, reserve the shared proxy listener
    at `0.0.0.0:(11100 + port_offset)`. A bind failure stops startup before an
    existing network is rebuilt. `--setup-only` does not reserve the port.
 4. If `--force-setup` is used, remove generated network assets while preserving
@@ -59,10 +59,10 @@ built node or sidecar.
 8. Create or refresh `state.json`.
 9. Start every node through the embedded launcher and start each sidecar as a
    Tokio child process.
-10. Start the JSON-RPC proxy from the reserved listener before hooks or SSE
-    collectors can issue RPC requests.
-11. Start the diagnostics proxy, control socket, SSE listeners, reactor-state
-    pollers, and exit watchers.
+10. Start the shared RPC, diagnostics, and contract-print proxy from the
+    reserved listener before hooks or SSE collectors can issue RPC requests.
+11. Start the control socket, SSE listeners, reactor-state pollers, and exit
+    watchers.
 12. On Ctrl-C or unexpected child exit, send signals directly to child PIDs and
     persist process state.
 
@@ -222,9 +222,9 @@ The base port scheme is RPC `11000`, REST `14000`, SSE `18000`, network
 `11000 + 100 + 1 = 11101` at the default offset. Setup saves the chosen offset
 in the network root's `port-offset` file; resume and network endpoint queries
 read that value.
-The canonical RPC proxy occupies the reserved `base + 100` address,
-plus the same offset, and forwards to the per-node RPC ports. The diagnostics
-proxy similarly uses `32000 + port_offset`.
+The shared proxy occupies `11100 + port_offset`. Its `/rpc` route forwards to
+the per-node RPC ports; `/diagnostics/node-N/` and `/prints/node-N/` use the
+same listener. See [diagnostics and prints](diagnostics.md) for client examples.
 
 ## Deterministic Accounts And Private Keys
 
@@ -269,6 +269,37 @@ model.
 `--setup-only` writes configs that reference `keys/secret_key.pem`, but it does
 not create those key files. Managed `start` and MCP runs use the inherited-pipe
 delivery described above.
+
+## Inherited Contract Print Pipe
+
+Before each node invocation, including `migrate-data` and the next validator
+after an upgrade, the launcher queries that binary with `--devnet-capabilities`.
+Only a successful JSON response with `"print_fd": true` enables capture. The
+query removes `CASPER_DEVNET_EXPERIMENTAL_PRINT_FD` from its environment and
+needs no inherited descriptors or config file. Unknown flags, query failures,
+malformed responses, and missing or false capabilities disable capture without
+preventing node startup. Custom upstream builds therefore run without a print
+pipe or the variable; `test-support` alone does not imply the FD patch is present.
+This is a per-binary check, independent of asset source or protocol version.
+See [diagnostics and prints](diagnostics.md) for build variants and query details.
+
+For a supported binary, the launcher creates a fresh pipe. The read end stays
+asynchronous in the launcher; the child inherits a blocking writer and receives
+its decimal fd in `CASPER_DEVNET_EXPERIMENTAL_PRINT_FD`. The descriptor is allocated above
+the consensus-key provider's reserved targets (42, or 42 and 43 during
+migration), so key delivery cannot overwrite it. Other children do not inherit
+the writer. Asset preflight version checks remove any ambient value of this
+variable.
+
+The parent drops its writer immediately after spawning the child. A Tokio task
+drains the reader independently of console output and WebSocket consumers,
+forwarding newline-delimited text through bounded queues. CLI runs print to
+stdout, and MCP runs print to stderr. After child exit the task drains to EOF;
+if a descendant keeps the pipe open, capture is cancelled after one second.
+EOF closes existing subscribers; the next invocation registers a new stream at
+the same per-node URL. Ordinary node logs keep their existing file destinations.
+See [diagnostics and prints](diagnostics.md) for framing, limits, and reconnect
+behavior. This uses the existing asset patch's raw text interface.
 
 ## Runtime State
 

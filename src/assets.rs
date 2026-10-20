@@ -40,7 +40,6 @@ const DEVNET_BASE_PORT_REST: u32 = 14000;
 const DEVNET_BASE_PORT_SSE: u32 = 18000;
 const DEVNET_BASE_PORT_NETWORK: u32 = 22000;
 const DEVNET_BASE_PORT_BINARY: u32 = 28000;
-const DEVNET_DIAGNOSTICS_PROXY_PORT: u32 = 32000;
 const DEVNET_NET_PORT_OFFSET: u32 = 100;
 const PORT_OFFSET_FILE: &str = "port-offset";
 const MAX_PORT_OFFSET: u32 = 2900;
@@ -489,15 +488,18 @@ pub fn network_address(node_id: u32, port_offset: u32) -> String {
     )
 }
 
-pub fn diagnostics_proxy_port(port_offset: u32) -> u32 {
-    DEVNET_DIAGNOSTICS_PROXY_PORT + port_offset
-}
-
 pub fn diagnostics_ws_endpoint(node_id: u32, port_offset: u32) -> String {
     format!(
         "ws://127.0.0.1:{}/diagnostics/node-{}/",
-        diagnostics_proxy_port(port_offset),
+        rpc_proxy_port(port_offset),
         node_id
+    )
+}
+
+pub fn prints_ws_endpoint(node_id: u32, port_offset: u32) -> String {
+    format!(
+        "ws://127.0.0.1:{}/prints/node-{node_id}/",
+        rpc_proxy_port(port_offset)
     )
 }
 
@@ -2287,7 +2289,11 @@ async fn preflight_resolved_asset(asset: &ResolvedAsset) -> Result<()> {
 }
 
 async fn verify_binary_version(path: &Path, label: &str) -> Result<()> {
-    let output = Command::new(path).arg("--version").output().await?;
+    let output = Command::new(path)
+        .env_remove(crate::print_output::PRINT_FD_ENV)
+        .arg("--version")
+        .output()
+        .await?;
     if output.status.success() {
         return Ok(());
     }

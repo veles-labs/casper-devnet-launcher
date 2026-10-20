@@ -1,5 +1,5 @@
 use crate::assets::{self, AssetsLayout};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -11,40 +11,24 @@ use futures::stream::SplitSink;
 use futures::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::io;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
-use tokio::net::{TcpListener, UnixStream};
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 
 #[derive(Clone)]
 struct DiagnosticsState {
     network_name: Arc<str>,
+    shutdown: watch::Receiver<bool>,
 }
 
-pub struct DiagnosticsProxyHandle {
-    shutdown_tx: Option<oneshot::Sender<()>>,
-}
-
-impl DiagnosticsProxyHandle {
-    pub fn shutdown(mut self) {
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
-    }
-}
-
-pub async fn spawn(layout: &AssetsLayout, port_offset: u32) -> Result<DiagnosticsProxyHandle> {
-    let addr = SocketAddr::from((
-        [127, 0, 0, 1],
-        assets::diagnostics_proxy_port(port_offset) as u16,
-    ));
+pub(crate) fn router(layout: &AssetsLayout, shutdown: watch::Receiver<bool>) -> Router {
     let state = DiagnosticsState {
         network_name: Arc::from(layout.network_name()),
+        shutdown,
     };
-
-    let app = Router::new()
+    Router::new()
         .route(
             "/diagnostics/{node}",
             get(diagnostics_ws_handler).post(diagnostics_post_handler),
@@ -53,25 +37,7 @@ pub async fn spawn(layout: &AssetsLayout, port_offset: u32) -> Result<Diagnostic
             "/diagnostics/{node}/",
             get(diagnostics_ws_handler).post(diagnostics_post_handler),
         )
-        .with_state(state);
-
-    let listener = TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("bind diagnostics proxy to {}", addr))?;
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let server = axum::serve(listener, app).with_graceful_shutdown(async {
-        let _ = shutdown_rx.await;
-    });
-
-    tokio::spawn(async move {
-        if let Err(err) = server.await {
-            eprintln!("warning: diagnostics proxy exited: {}", err);
-        }
-    });
-
-    Ok(DiagnosticsProxyHandle {
-        shutdown_tx: Some(shutdown_tx),
-    })
+        .with_state(state)
 }
 
 async fn diagnostics_ws_handler(
@@ -83,11 +49,22 @@ async fn diagnostics_ws_handler(
         return (StatusCode::BAD_REQUEST, "invalid node id").into_response();
     };
 
-    ws.on_upgrade(move |socket| handle_ws(socket, state, node_id))
+    ws.on_upgrade(move |mut socket| async move {
+        let mut shutdown = state.shutdown.clone();
+        tokio::select! {
+            _ = crate::proxy::wait_shutdown(&mut shutdown) => {},
+            _ = handle_ws(&mut socket, state, node_id) => {}
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), socket.close()).await;
+    })
 }
 
 fn parse_node_id(label: &str) -> Option<u32> {
-    label.strip_prefix("node-")?.parse::<u32>().ok()
+    label
+        .strip_prefix("node-")?
+        .parse::<u32>()
+        .ok()
+        .filter(|id| *id > 0)
 }
 
 async fn diagnostics_post_handler(
@@ -95,6 +72,14 @@ async fn diagnostics_post_handler(
     Path(node_label): Path<String>,
     body: Bytes,
 ) -> Response {
+    let mut shutdown = state.shutdown.clone();
+    tokio::select! {
+        _ = crate::proxy::wait_shutdown(&mut shutdown) => (StatusCode::SERVICE_UNAVAILABLE, "network proxy stopped").into_response(),
+        response = diagnostics_post(state, node_label, body) => response,
+    }
+}
+
+async fn diagnostics_post(state: DiagnosticsState, node_label: String, body: Bytes) -> Response {
     let Some(node_id) = parse_node_id(&node_label) else {
         return (StatusCode::BAD_REQUEST, "invalid node id").into_response();
     };
@@ -168,6 +153,8 @@ async fn diagnostics_post_handler(
         },
     );
 
+    let mut shutdown = state.shutdown;
+    let stream = stream.take_until(async move { crate::proxy::wait_shutdown(&mut shutdown).await });
     let mut response = Response::new(Body::from_stream(stream));
     *response.status_mut() = StatusCode::OK;
     response.headers_mut().insert(
@@ -177,7 +164,7 @@ async fn diagnostics_post_handler(
     response
 }
 
-async fn handle_ws(mut socket: WebSocket, state: DiagnosticsState, node_id: u32) {
+async fn handle_ws(socket: &mut WebSocket, state: DiagnosticsState, node_id: u32) {
     let socket_path = assets::diagnostics_socket_path(&state.network_name, node_id);
     let stream = match UnixStream::connect(&socket_path).await {
         Ok(stream) => stream,
@@ -288,7 +275,7 @@ async fn write_upstream(
 }
 
 async fn process_json_buffer(
-    ws_sender: &mut SplitSink<WebSocket, Message>,
+    ws_sender: &mut SplitSink<&mut WebSocket, Message>,
     buffer: &mut Vec<u8>,
 ) -> Result<()> {
     if buffer.is_empty() {

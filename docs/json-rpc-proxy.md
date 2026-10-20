@@ -9,7 +9,9 @@ http://127.0.0.1:11100/rpc
 ```
 
 By default the service binds to `0.0.0.0:11100`, which also makes it usable
-through a Docker port mapping. `casper-devnet network <network> port --rpc`
+through a Docker port mapping. The same listener also serves
+[diagnostics and contract-print WebSockets](diagnostics.md).
+`casper-devnet network <network> port --rpc`
 prints this stable URL. Startup details show it once rather than advertising
 each node's sidecar as a primary RPC endpoint.
 
