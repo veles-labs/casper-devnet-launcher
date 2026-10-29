@@ -51,6 +51,3 @@ async-stream = "0.3.6"
 reqwest-eventsource = "0.6.0"
 thiserror = "2.0.20"
 url = "2.5.8"
-
-[patch."https://github.com/casper-network/casper-node.git"]
-casper-types = { path = "../casper-node/types" }

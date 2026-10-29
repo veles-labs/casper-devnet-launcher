@@ -948,8 +948,9 @@ pub async fn stage_protocol(
         let sidecar_dest = node_config_version_dir.join("sidecar.toml");
         copy_file(&asset.sidecar_config, &sidecar_dest).await?;
         let sidecar_contents = tokio_fs::read_to_string(&sidecar_dest).await?;
+        let port_offset = opts.port_offset;
         let updated_sidecar = spawn_blocking_result(move || {
-            rewrite_sidecar_config_contents(&sidecar_contents, node_id, opts.port_offset)
+            rewrite_sidecar_config_contents(&sidecar_contents, node_id, port_offset)
         })
         .await?;
         tokio_fs::write(&sidecar_dest, updated_sidecar).await?;
@@ -4606,6 +4607,14 @@ maximum_round_length = '17 seconds'
                 .and_then(toml::Value::as_integer),
             Some(12101)
         );
+        assert_eq!(
+            sidecar["rpc_server"]["node_client"]["port"].as_integer(),
+            Some(29101)
+        );
+        assert_eq!(
+            sidecar["rpc_server"]["node_client"]["rest_port"].as_integer(),
+            Some(15101)
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -4742,6 +4751,20 @@ maximum_round_length = '17 seconds'
                 .and_then(|rest| rest.get("address"))
                 .and_then(toml::Value::as_str),
             Some("0.0.0.0:15101")
+        );
+        let sidecar: toml::Value = toml::from_str(
+            &tokio_fs::read_to_string(layout.node_config_root(1).join("3_0_0/sidecar.toml"))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            sidecar["rpc_server"]["node_client"]["port"].as_integer(),
+            Some(29101)
+        );
+        assert_eq!(
+            sidecar["rpc_server"]["node_client"]["rest_port"].as_integer(),
+            Some(15101)
         );
         assert!(
             !is_file(&pending_post_stage_protocol_hook_path(
@@ -4887,6 +4910,20 @@ maximum_round_length = '17 seconds'
                 .and_then(|value| value.get("address"))
                 .and_then(toml::Value::as_str),
             Some("0.0.0.0:15102")
+        );
+        let sidecar: toml::Value = toml::from_str(
+            &tokio_fs::read_to_string(version_dir.join("sidecar.toml"))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            sidecar["rpc_server"]["node_client"]["port"].as_integer(),
+            Some(29102)
+        );
+        assert_eq!(
+            sidecar["rpc_server"]["node_client"]["rest_port"].as_integer(),
+            Some(15102)
         );
         assert_eq!(
             config

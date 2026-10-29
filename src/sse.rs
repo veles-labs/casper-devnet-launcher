@@ -114,6 +114,7 @@ pub mod event {
                 block_hash: BlockHash::new(Digest::from([3; 32])),
                 execution_result: ExecutionResult::Evm(Box::new(EvmExecutionResult {
                     initiator: Address::new([9; 20]),
+                    error_message: None,
                     current_price: 1,
                     limit: Gas::new(21_000u64),
                     cost: U512::from(21_000u64),
@@ -143,6 +144,7 @@ pub mod event {
                 panic!("expected EVM transaction-processed event");
             };
             assert_eq!(decoded_hash, transaction_hash);
+            assert!(result.error_message.is_none());
             assert_eq!(result.receipt.status, ReceiptStatus::Success);
         }
     }
