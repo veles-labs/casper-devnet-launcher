@@ -51,9 +51,9 @@ pub mod event {
     use casper_types_evm::{
         Block, BlockHash, EraId, FinalitySignature, InitiatorAddr, ProtocolVersion, PublicKey,
         TimeDiff, Timestamp, Transaction, TransactionHash, contract_messages::Messages,
-        execution::ExecutionResult,
     };
     use serde::{Deserialize, Serialize};
+    use serde_json::value::RawValue;
 
     /// Event emitted by a Casper node's server-sent event stream.
     #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,7 +73,8 @@ pub mod event {
             timestamp: Timestamp,
             ttl: TimeDiff,
             block_hash: BlockHash,
-            execution_result: ExecutionResult,
+            // MCP forwards the full result, including effects from other node revisions.
+            execution_result: Box<RawValue>,
             messages: Messages,
         },
         TransactionExpired {
@@ -86,73 +87,20 @@ pub mod event {
         },
         Step {
             era_id: EraId,
-            execution_effects: Box<serde_json::value::RawValue>,
+            execution_effects: Box<RawValue>,
         },
         Shutdown,
         FinalitySignature(FinalitySignature),
     }
-
-    #[cfg(test)]
-    mod tests {
-        use casper_types_evm::evm::{Address, Receipt, ReceiptStatus};
-        use casper_types_evm::execution::{Effects, EvmExecutionResult, ExecutionResult};
-        use casper_types_evm::{
-            BlockHash, Digest, EvmTransactionHash, Gas, InitiatorAddr, TimeDiff, Timestamp,
-            TransactionHash, U512,
-        };
-
-        use super::SseEvent;
-
-        #[test]
-        fn evm_transaction_processed_roundtrips() {
-            let transaction_hash = TransactionHash::Evm(EvmTransactionHash::from_raw([7; 32]));
-            let event = SseEvent::TransactionProcessed {
-                transaction_hash,
-                initiator_addr: InitiatorAddr::Eoa(Address::new([9; 20])),
-                timestamp: Timestamp::zero(),
-                ttl: TimeDiff::from_seconds(60),
-                block_hash: BlockHash::new(Digest::from([3; 32])),
-                execution_result: ExecutionResult::Evm(Box::new(EvmExecutionResult {
-                    initiator: Address::new([9; 20]),
-                    error_message: None,
-                    current_price: 1,
-                    limit: Gas::new(21_000u64),
-                    cost: U512::from(21_000u64),
-                    refund: U512::zero(),
-                    size_estimate: 100,
-                    effects: Effects::new(),
-                    receipt: Receipt {
-                        status: ReceiptStatus::Success,
-                        gas_used: 21_000,
-                        effective_gas_price: 5_000_000_000_000,
-                        contract_address: None,
-                        logs: Vec::new(),
-                    },
-                })),
-                messages: Vec::new(),
-            };
-
-            let json = serde_json::to_string(&event).expect("serialize EVM SSE event");
-            let decoded: SseEvent = serde_json::from_str(&json).expect("deserialize EVM SSE event");
-
-            let SseEvent::TransactionProcessed {
-                transaction_hash: decoded_hash,
-                execution_result: ExecutionResult::Evm(result),
-                ..
-            } = decoded
-            else {
-                panic!("expected EVM transaction-processed event");
-            };
-            assert_eq!(decoded_hash, transaction_hash);
-            assert!(result.error_message.is_none());
-            assert_eq!(result.receipt.status, ReceiptStatus::Success);
-        }
-    }
 }
 
+use casper_types_evm::{Gas, U512, evm::ReceiptStatus};
 use futures::StreamExt;
 use reqwest_eventsource::{Event, EventSource};
+use serde::Deserialize;
+use serde_json::value::RawValue;
 use thiserror::Error;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::mpsc;
 use tracing::trace;
 use url::Url;
@@ -160,16 +108,61 @@ use url::Url;
 use self::config::ListenerConfig;
 use self::event::SseEvent;
 
+// Read only the fields used in the console. State effects and other result fields
+// can change independently of this summary.
+#[derive(Deserialize)]
+enum ExecutionSummary {
+    Version1(Version1Summary),
+    Version2 {
+        consumed: Gas,
+        error_message: Option<String>,
+    },
+    Evm {
+        error_message: Option<String>,
+        receipt: ReceiptSummary,
+    },
+}
+
+#[derive(Deserialize)]
+enum Version1Summary {
+    Success { cost: U512 },
+    Failure { cost: U512, error_message: String },
+}
+
+#[derive(Deserialize)]
+struct ReceiptSummary {
+    gas_used: u64,
+    status: ReceiptStatus,
+}
+
+pub(crate) fn execution_summary(
+    result: &RawValue,
+) -> Result<(U512, Option<String>), serde_json::Error> {
+    let summary = serde_json::from_str(result.get())?;
+    Ok(match summary {
+        ExecutionSummary::Version1(Version1Summary::Success { cost }) => (cost, None),
+        ExecutionSummary::Version1(Version1Summary::Failure {
+            cost,
+            error_message,
+        }) => (cost, Some(error_message)),
+        ExecutionSummary::Version2 {
+            consumed,
+            error_message,
+        } => (consumed.value(), error_message),
+        ExecutionSummary::Evm {
+            error_message,
+            receipt,
+        } => (
+            receipt.gas_used.into(),
+            error_message.or_else(|| receipt.status.message().map(str::to_owned)),
+        ),
+    })
+}
+
 #[derive(Debug, Error)]
 pub enum ListenerError {
     #[error("unexpected SSE event type: {0}")]
     UnexpectedEventType(String),
-    #[error("failed to decode SSE event payload: {head}")]
-    Decode {
-        head: String,
-        #[source]
-        source: serde_json::Error,
-    },
     #[error("invalid SSE endpoint URL: {0}")]
     Url(#[from] url::ParseError),
     #[error("event source error: {0}")]
@@ -186,15 +179,25 @@ pub async fn listener(
     let (raw_tx, mut raw_rx) = mpsc::channel::<String>(256);
 
     let parse_event_tx = event_tx.clone();
+    let endpoint = endpoint_url.clone();
     tokio::spawn(async move {
         while let Some(data) = raw_rx.recv().await {
             let parse_result = match tokio::task::spawn_blocking(move || {
-                let head = data.chars().take(100).collect::<String>();
-                decode_event(&data).map_err(|source| ListenerError::Decode { head, source })
+                decode_event(&data)
+                    .map_err(|error| (data.chars().take(100).collect::<String>(), error))
             })
             .await
             {
-                Ok(result) => result,
+                Ok(Ok(event)) => Ok(event),
+                Ok(Err((head, error))) => {
+                    let timestamp = OffsetDateTime::now_utc()
+                        .format(&Rfc3339)
+                        .unwrap_or_else(|_| "unknown-time".to_string());
+                    eprintln!(
+                        "{timestamp} Skipping SSE event from {endpoint} ({error}, payload {head:?})"
+                    );
+                    continue;
+                }
                 Err(error) => Err(ListenerError::TaskJoin(error)),
             };
             if parse_event_tx.send(parse_result).await.is_err() {
@@ -272,9 +275,133 @@ fn remove_cl_value_parsed_fields(value: &mut serde_json::Value) {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use std::{convert::Infallible, time::Duration};
 
-    use super::remove_cl_value_parsed_fields;
+    use axum::{
+        Router,
+        response::sse::{Event, Sse},
+        routing::get,
+    };
+    use casper_types_evm::{
+        BlockHash, Digest, EvmTransactionHash, InitiatorAddr, TimeDiff, Timestamp, TransactionHash,
+        evm::Address,
+    };
+    use futures::{StreamExt, stream};
+    use serde_json::json;
+    use tokio::net::TcpListener;
+
+    use super::{
+        ListenerConfig, SseEvent, U512, decode_event, execution_summary, listener,
+        remove_cl_value_parsed_fields,
+    };
+
+    #[test]
+    fn transaction_processed_preserves_osaka_effects() {
+        let transaction_hash = TransactionHash::Evm(EvmTransactionHash::from_raw([7; 32]));
+        let payload = json!({
+            "TransactionProcessed": {
+                "transaction_hash": transaction_hash,
+                "initiator_addr": InitiatorAddr::Eoa(Address::new([3; 20])),
+                "timestamp": Timestamp::zero(),
+                "ttl": TimeDiff::from_seconds(60),
+                "block_hash": BlockHash::new(Digest::from([5; 32])),
+                "execution_result": {
+                    "Evm": {
+                        "initiator": Address::new([3; 20]),
+                        "error_message": null,
+                        "current_price": 1,
+                        "limit": "21000",
+                        "cost": "21000",
+                        "refund": "0",
+                        "size_estimate": 100,
+                        "effects": [
+                            {
+                                "key": format!("balance-{}", "04".repeat(32)),
+                                "kind": { "Write": { "CLValue": {
+                                    "cl_type": "U512", "bytes": "0132", "parsed": "50"
+                                } } }
+                            },
+                            {
+                                "key": format!("evm-byte-code-{}", "05".repeat(32)),
+                                "kind": { "Write": { "ByteCode": { "kind": "EvmOsaka", "bytes": "00" } } }
+                            }
+                        ],
+                        "receipt": {
+                            "status": "Revert",
+                            "gas_used": 21_000,
+                            "effective_gas_price": 5_000_000_000_000u64,
+                            "contract_address": null,
+                            "logs": []
+                        }
+                    }
+                },
+                "messages": []
+            }
+        });
+
+        let event = decode_event(&payload.to_string()).expect("decode Osaka transaction");
+        assert_eq!(serde_json::to_value(&event).unwrap(), payload);
+        let SseEvent::TransactionProcessed {
+            execution_result, ..
+        } = event
+        else {
+            panic!("expected processed transaction");
+        };
+        assert_eq!(
+            execution_summary(&execution_result).unwrap(),
+            (U512::from(21_000u64), Some("EVM reverted".to_string()))
+        );
+    }
+
+    #[test]
+    fn execution_summary_reads_casper_cost_and_gas() {
+        let v1 = serde_json::value::to_raw_value(&json!({
+            "Version1": { "Failure": { "cost": "42", "error_message": "failed to execute" } }
+        }))
+        .unwrap();
+        let v2 = serde_json::value::to_raw_value(&json!({
+            "Version2": { "consumed": "123", "cost": "456", "error_message": null }
+        }))
+        .unwrap();
+
+        assert_eq!(
+            execution_summary(&v1).unwrap(),
+            (U512::from(42u64), Some("failed to execute".to_string()))
+        );
+        assert_eq!(execution_summary(&v2).unwrap(), (U512::from(123u64), None));
+    }
+
+    #[tokio::test]
+    async fn listener_keeps_reading_after_an_unreadable_event() {
+        let socket = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let app = Router::new().route(
+            "/events",
+            get(|| async {
+                Sse::new(
+                    stream::iter([
+                        Ok::<_, Infallible>(Event::default().data("{")),
+                        Ok(Event::default().data(r#"{"ApiVersion":"2.2.2"}"#)),
+                    ])
+                    .chain(stream::pending()),
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let config = ListenerConfig::builder()
+            .with_endpoint(format!("http://{address}/events"))
+            .build()
+            .unwrap();
+        let events = listener(config).await.unwrap();
+        futures::pin_mut!(events);
+
+        let event = tokio::time::timeout(Duration::from_secs(5), events.next()).await;
+        server.abort();
+        assert!(matches!(
+            event,
+            Ok(Some(Ok(SseEvent::ApiVersion(version)))) if version.to_string() == "2.2.2"
+        ));
+    }
 
     #[test]
     fn removes_only_cl_value_presentation_fields() {
@@ -300,7 +427,6 @@ mod tests {
 mod live_tests {
     use std::time::Duration;
 
-    use casper_types_evm::execution::ExecutionResult;
     use casper_types_evm::{Transaction, TransactionHash};
     use futures::StreamExt;
 
@@ -327,9 +453,14 @@ mod live_tests {
                     SseEvent::TransactionAccepted(Transaction::Evm(_)) => accepted = true,
                     SseEvent::TransactionProcessed {
                         transaction_hash: TransactionHash::Evm(_),
-                        execution_result: ExecutionResult::Evm(_),
+                        execution_result,
                         ..
-                    } => processed = true,
+                    } => {
+                        let result: serde_json::Value =
+                            serde_json::from_str(execution_result.get()).unwrap();
+                        processed = result.get("Evm").is_some()
+                            && super::execution_summary(&execution_result).is_ok();
+                    }
                     _ => {}
                 }
                 if accepted && processed {

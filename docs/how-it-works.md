@@ -74,6 +74,9 @@ restarted sidecars become eligible without restarting it. It shuts down with
 the managed network. See [JSON-RPC proxy](json-rpc-proxy.md) for the forwarding
 and logging contract.
 
+The SSE listeners keep reading from the same stream after an unreadable event
+payload and log the decoding error.
+
 ## Generated Network Structure
 
 A managed network after setup and first start contains:

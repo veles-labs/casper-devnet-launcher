@@ -17,13 +17,13 @@ use backoff::ExponentialBackoff;
 use backoff::backoff::Backoff;
 use casper_types_evm::U512;
 use casper_types_evm::contract_messages::{Message, MessagePayload};
-use casper_types_evm::execution::ExecutionResult;
 use clap::{ArgGroup, Args};
 use futures::StreamExt;
 use nix::errno::Errno;
 use nix::sys::signal::kill;
 use nix::unistd::Pid;
 use serde_json::json;
+use serde_json::value::RawValue;
 use spinners::{Spinner, Spinners};
 use std::collections::{HashMap, HashSet};
 use std::os::unix::process::ExitStatusExt;
@@ -1363,21 +1363,25 @@ async fn sleep_backoff(backoff: &mut ExponentialBackoff) -> bool {
 fn log_transaction_processed(
     prefix: &str,
     transaction_hash: &str,
-    execution_result: &ExecutionResult,
+    execution_result: &RawValue,
     messages: &[Message],
 ) {
-    let consumed = execution_result.consumed();
-    let consumed_cspr = format_cspr_u512(&consumed);
-    if let Some(error) = execution_result.error_message() {
-        println!(
-            "{} Transaction {} processed failed ({}) gas={} gas_cspr={}",
-            prefix, transaction_hash, error, consumed, consumed_cspr
-        );
-    } else {
-        println!(
-            "{} Transaction {} processed succeeded gas={} gas_cspr={}",
-            prefix, transaction_hash, consumed, consumed_cspr
-        );
+    match sse::execution_summary(execution_result) {
+        Ok((consumed, error)) => {
+            let consumed_cspr = format_cspr_u512(&consumed);
+            if let Some(error) = error {
+                println!(
+                    "{prefix} Transaction {transaction_hash} processed failed ({error}) gas={consumed} gas_cspr={consumed_cspr}"
+                );
+            } else {
+                println!(
+                    "{prefix} Transaction {transaction_hash} processed succeeded gas={consumed} gas_cspr={consumed_cspr}"
+                );
+            }
+        }
+        Err(error) => eprintln!(
+            "{prefix} Transaction {transaction_hash} has an unreadable execution result ({error})"
+        ),
     }
 
     for message in messages {
